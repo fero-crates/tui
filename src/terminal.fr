@@ -1,0 +1,221 @@
+//! Double-buffered [`Terminal`] driver and per-frame [`Frame`] rendering view.
+//!
+//! [`Terminal`] maintains two [`Buffer`]s (previous and current), renders user
+//! widgets into the current buffer via [`Terminal::draw`], diffs against the
+//! previous frame with [`Buffer::diff`], and flushes only the changed cells to
+//! its [`Backend`].
+//!
+//! # Examples
+//!
+//! ```
+//! use tui::backend::TestBackend;
+//! use tui::terminal::Terminal;
+//! use tui::widgets::{Block, Paragraph};
+//!
+//! let mut terminal = Terminal::new(TestBackend::new(12, 3)).unwrap();
+//! terminal
+//!     .draw(|frame| {
+//!         let area = frame.area();
+//!         let p = Paragraph::new("Hi!").block(Block::bordered());
+//!         frame.render_widget(p, area);
+//!     })
+//!     .unwrap();
+//!
+//! terminal.backend().assert_buffer_lines(&[
+//!     "┌──────────┐",
+//!     "│Hi!       │",
+//!     "└──────────┘",
+//! ]);
+//! ```
+
+use std::io;
+
+use crate::{
+    backend::Backend,
+    buffer::Buffer,
+    layout::Rect,
+    widgets::{StatefulWidget, Widget},
+};
+
+/// Mutable view into the current frame's [`Buffer`] passed to the callback of
+/// [`Terminal::draw`].
+pub struct Frame<'a> {
+    area: Rect,
+    buffer: &'a mut Buffer,
+    cursor_position: Option<(u16, u16)>,
+}
+
+impl<'a> Frame<'a> {
+    /// Returns the total drawable [`Rect`] for this frame.
+    #[inline]
+    pub fn area(&self) -> Rect {
+        self.area
+    }
+
+    /// Returns a mutable reference to the underlying cell [`Buffer`].
+    #[inline]
+    pub fn buffer_mut(&mut self) -> &mut Buffer {
+        self.buffer
+    }
+
+    /// Renders a stateless [`Widget`] into `area`.
+    pub fn render_widget<W: Widget>(&mut self, widget: W, area: Rect) {
+        widget.render(area, self.buffer);
+    }
+
+    /// Renders a [`StatefulWidget`] into `area` using `state`.
+    pub fn render_stateful_widget<W: StatefulWidget>(
+        &mut self,
+        widget: W,
+        area: Rect,
+        state: &mut W::State,
+    ) {
+        widget.render(area, self.buffer, state);
+    }
+
+    /// Requests that the terminal cursor be placed at `(x, y)` and shown after
+    /// this frame finishes drawing.
+    pub fn set_cursor_position(&mut self, x: u16, y: u16) {
+        self.cursor_position = Some((x, y));
+    }
+
+    /// Returns the cursor position requested during this frame, if any.
+    pub fn cursor_position(&self) -> Option<(u16, u16)> {
+        self.cursor_position
+    }
+}
+
+/// Double-buffered TUI terminal controller generic over any [`Backend`].
+pub struct Terminal<B: Backend> {
+    backend: B,
+    buffers: [Buffer; 2],
+    current: usize,
+    hidden_cursor: bool,
+    last_known_area: Rect,
+}
+
+impl<B: Backend> Terminal<B> {
+    /// Creates a new [`Terminal`] sized to the backend's current dimensions.
+    pub fn new(backend: B) -> io::Result<Terminal<B>> {
+        let area = backend.size()?;
+        Ok(Terminal {
+            backend,
+            buffers: [Buffer::empty(area), Buffer::empty(area)],
+            current: 0,
+            hidden_cursor: false,
+            last_known_area: area,
+        })
+    }
+
+    /// Returns a shared reference to the underlying backend.
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    /// Returns a mutable reference to the underlying backend.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+
+    /// Queries the backend's current drawable area.
+    pub fn size(&self) -> io::Result<Rect> {
+        self.backend.size()
+    }
+
+    /// Resizes both internal buffers to `area` and clears the backend so the
+    /// next [`Terminal::draw`] repaints cleanly.
+    pub fn resize(&mut self, area: Rect) -> io::Result<()> {
+        self.buffers[0].resize(area);
+        self.buffers[1].resize(area);
+        self.last_known_area = area;
+        self.backend.clear()?;
+        Ok(())
+    }
+
+    /// Checks whether the backend's dimensions changed since the last draw and
+    /// resizes the internal buffers automatically when they differ.
+    pub fn autoresize(&mut self) -> io::Result<()> {
+        let area = self.backend.size()?;
+        if area != self.last_known_area {
+            self.resize(area)?;
+        }
+        Ok(())
+    }
+
+    /// Clears the screen and resets the previous-frame buffer so the next draw
+    /// redraws every cell.
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.backend.clear()?;
+        self.buffers[1 - self.current].reset();
+        self.backend.flush()
+    }
+
+    /// Hides the cursor on the backend.
+    pub fn hide_cursor(&mut self) -> io::Result<()> {
+        self.backend.hide_cursor()?;
+        self.hidden_cursor = true;
+        Ok(())
+    }
+
+    /// Shows the cursor on the backend.
+    pub fn show_cursor(&mut self) -> io::Result<()> {
+        self.backend.show_cursor()?;
+        self.hidden_cursor = false;
+        Ok(())
+    }
+
+    /// Renders a single frame by invoking `f` with a [`Frame`], diffing the
+    /// resulting [`Buffer`] against the previous frame, drawing only changed
+    /// cells, updating cursor state, flushing the backend, and swapping
+    /// double-buffers.
+    ///
+    /// Returns the drawn frame [`Rect`].
+    pub fn draw<F>(&mut self, f: F) -> io::Result<Rect>
+    where
+        F: FnOnce(&mut Frame<'_>),
+    {
+        self.autoresize()?;
+
+        let area = self.last_known_area;
+        let cursor_pos = {
+            let mut frame = Frame {
+                area,
+                buffer: &mut self.buffers[self.current],
+                cursor_position: None,
+            };
+            f(&mut frame);
+            frame.cursor_position
+        };
+
+        let prev_idx = 1 - self.current;
+        {
+            let prev = &self.buffers[prev_idx];
+            let curr = &self.buffers[self.current];
+            let updates = prev.diff(curr);
+            self.backend.draw(&updates)?;
+        }
+
+        match cursor_pos {
+            Some((cx, cy)) => {
+                self.backend.set_cursor_position(cx, cy)?;
+                self.backend.show_cursor()?;
+                self.hidden_cursor = false;
+            }
+            None => {
+                if !self.hidden_cursor {
+                    self.backend.hide_cursor()?;
+                    self.hidden_cursor = true;
+                }
+            }
+        }
+
+        self.backend.flush()?;
+
+        // Reset the old previous buffer and swap so it becomes the clean
+        // canvas for the next frame while the just-drawn buffer becomes prev.
+        self.buffers[prev_idx].reset();
+        self.current = prev_idx;
+
+        Ok(area)
+    }
+}

@@ -1,0 +1,40 @@
+//! [`Clear`] widget for wiping a rectangular region (e.g., behind popups or
+//! modal dialogs).
+
+use crate::{buffer::Buffer, layout::Rect, widgets::Widget};
+
+/// Resets every cell within its rendered `area` back to the default blank cell.
+///
+/// Any double-width characters straddling the left or right boundary of `area`
+/// are also cleaned up so no broken glyph halves remain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clear;
+
+impl Widget for Clear {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let target = area.intersection(buf.area());
+        if target.is_empty() {
+            return;
+        }
+        let buf_area = buf.area();
+        for y in target.top()..target.bottom() {
+            // If clearing starts on the trailing cell of a wide character,
+            // clear its leading half on the left.
+            if target.left() > buf_area.left() && buf.get(target.left(), y).skip {
+                let lead = buf.get_mut(target.left() - 1, y);
+                lead.set_symbol(" ");
+                lead.skip = false;
+            }
+            for x in target.left()..target.right() {
+                buf.get_mut(x, y).reset();
+            }
+            // If clearing stops right before the trailing half of a wide
+            // character, clear that orphaned skip cell on the right.
+            if target.right() < buf_area.right() && buf.get(target.right(), y).skip {
+                let trail = buf.get_mut(target.right(), y);
+                trail.set_symbol(" ");
+                trail.skip = false;
+            }
+        }
+    }
+}

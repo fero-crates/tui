@@ -1,0 +1,119 @@
+use std::bench::{Bencher, black_box};
+
+use tui::{
+    backend::{Backend, TermBackend},
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Style},
+};
+
+const WIDTH: u16 = 200;
+const HEIGHT: u16 = 60;
+
+const SAMPLE_LINE: &str = "  1042 | fn render_frame(buf: &mut Buffer, area: Rect, style: Style) -> Result<(), io::Error> { // fast cell-grid diffing & ANSI emission for terminal and GPU frontends — 200 cols! ";
+
+#[bench]
+fn bench_buffer_set_string_200x60(b: &mut Bencher) {
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let mut buf = Buffer::empty(area);
+    let style = Style::new().fg(Color::White).bg(Color::Black);
+    b.set_bytes((WIDTH as u64) * (HEIGHT as u64));
+
+    b.iter(|| {
+        for y in 0..HEIGHT {
+            buf.set_string(0, y, black_box(SAMPLE_LINE), style);
+        }
+        black_box(buf.content().len())
+    });
+}
+
+#[bench]
+fn bench_buffer_diff_200x60_full(b: &mut Bencher) {
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let prev = Buffer::empty(area);
+    let mut next = Buffer::empty(area);
+    let style = Style::new().fg(Color::Cyan).bg(Color::Rgb(20, 24, 30));
+    for y in 0..HEIGHT {
+        next.set_string(0, y, SAMPLE_LINE, style);
+    }
+    b.set_bytes((WIDTH as u64) * (HEIGHT as u64));
+
+    b.iter(|| {
+        let diff = prev.diff(black_box(&next));
+        black_box(diff.len())
+    });
+}
+
+#[bench]
+fn bench_buffer_diff_200x60_incremental(b: &mut Bencher) {
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let mut prev = Buffer::empty(area);
+    let style = Style::new().fg(Color::White).bg(Color::Rgb(20, 24, 30));
+    for y in 0..HEIGHT {
+        prev.set_string(0, y, SAMPLE_LINE, style);
+    }
+    let mut next = prev.clone();
+    // Simulate a 3-row edit (~5% of screen changed).
+    let accent = Style::new().fg(Color::Yellow).bg(Color::Rgb(40, 44, 52)).bold();
+    for y in 28..31 {
+        next.set_string(10, y, "edited line with highlighted tokens and cursor updates!", accent);
+    }
+    b.set_bytes((WIDTH as u64) * (HEIGHT as u64));
+
+    b.iter(|| {
+        let diff = prev.diff(black_box(&next));
+        black_box(diff.len())
+    });
+}
+
+#[bench]
+fn bench_term_backend_emit_200x60_full(b: &mut Bencher) {
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let prev = Buffer::empty(area);
+    let mut next = Buffer::empty(area);
+    let normal = Style::new().fg(Color::Gray).bg(Color::Rgb(24, 24, 37));
+    let keyword = Style::new().fg(Color::Magenta).bg(Color::Rgb(24, 24, 37)).bold();
+    for y in 0..HEIGHT {
+        next.set_string(0, y, SAMPLE_LINE, normal);
+        next.set_string(9, y, "fn", keyword);
+    }
+    let diff = prev.diff(&next);
+    let mut out: Vec<u8> = Vec::with_capacity(65536);
+    b.set_bytes((WIDTH as u64) * (HEIGHT as u64));
+
+    b.iter(|| {
+        out.clear();
+        let mut backend = TermBackend::with_size(&mut out, WIDTH, HEIGHT);
+        backend.draw(black_box(&diff)).unwrap();
+        backend.flush().unwrap();
+        black_box(out.len())
+    });
+}
+
+#[bench]
+fn bench_full_frame_pipeline_200x60(b: &mut Bencher) {
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let mut prev = Buffer::empty(area);
+    let mut curr = Buffer::empty(area);
+    let normal = Style::new().fg(Color::White).bg(Color::Rgb(24, 24, 37));
+    let status = Style::new().fg(Color::Black).bg(Color::Cyan).bold();
+    for y in 0..HEIGHT {
+        prev.set_string(0, y, SAMPLE_LINE, normal);
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(65536);
+    b.set_bytes((WIDTH as u64) * (HEIGHT as u64));
+
+    b.iter(|| {
+        curr.reset();
+        for y in 0..(HEIGHT - 1) {
+            curr.set_string(0, y, black_box(SAMPLE_LINE), normal);
+        }
+        curr.set_string(0, HEIGHT - 1, " NORMAL | src/buffer.fr | UTF-8 | Ln 1042, Col 18 ", status);
+        let diff = prev.diff(&curr);
+        out.clear();
+        let mut backend = TermBackend::with_size(&mut out, WIDTH, HEIGHT);
+        backend.draw(&diff).unwrap();
+        backend.flush().unwrap();
+        black_box(out.len())
+    });
+}

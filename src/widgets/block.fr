@@ -1,0 +1,335 @@
+//! Bordered container widget [`Block`] with configurable [`Borders`],
+//! [`BorderType`], and title alignment.
+
+use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
+
+use crate::{
+    buffer::Buffer,
+    layout::{Alignment, Rect},
+    style::Style,
+    text::Line,
+    widgets::Widget,
+};
+
+/// Bitflags controlling which edges of a [`Block`] are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Borders(u8);
+
+impl Borders {
+    /// No borders.
+    pub const NONE: Borders = Borders(0);
+    /// Top horizontal border.
+    pub const TOP: Borders = Borders(1 << 0);
+    /// Right vertical border.
+    pub const RIGHT: Borders = Borders(1 << 1);
+    /// Bottom horizontal border.
+    pub const BOTTOM: Borders = Borders(1 << 2);
+    /// Left vertical border.
+    pub const LEFT: Borders = Borders(1 << 3);
+    /// All four borders (`TOP | RIGHT | BOTTOM | LEFT`).
+    pub const ALL: Borders = Borders(0x0F);
+
+    /// Returns the raw bitmask.
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Returns `true` if no border flags are set.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` if all border flags in `other` are set in `self`.
+    pub const fn contains(self, other: Borders) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns `true` if any border flag in `other` is set in `self`.
+    pub const fn intersects(self, other: Borders) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    /// Returns the union of `self` and `other`.
+    pub const fn union(self, other: Borders) -> Borders {
+        Borders(self.0 | other.0)
+    }
+
+    /// Returns the intersection of `self` and `other`.
+    pub const fn intersection(self, other: Borders) -> Borders {
+        Borders(self.0 & other.0)
+    }
+}
+
+impl BitOr for Borders {
+    type Output = Borders;
+
+    fn bitor(self, rhs: Borders) -> Borders {
+        Borders(self.0 | rhs.0)
+    }
+}
+
+impl BitOrAssign for Borders {
+    fn bitor_assign(&mut self, rhs: Borders) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl BitAnd for Borders {
+    type Output = Borders;
+
+    fn bitand(self, rhs: Borders) -> Borders {
+        Borders(self.0 & rhs.0)
+    }
+}
+
+impl BitAndAssign for Borders {
+    fn bitand_assign(&mut self, rhs: Borders) {
+        self.0 &= rhs.0;
+    }
+}
+
+/// Box-drawing glyph style for [`Block`] borders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BorderType {
+    /// Single light box-drawing lines (`┌─┐│└┘`).
+    Plain,
+    /// Single lines with rounded corners (`╭─╮│╰╯`).
+    Rounded,
+    /// Double box-drawing lines (`╔═╗║╚╝`).
+    Double,
+    /// Heavy box-drawing lines (`┏━┓┃┗┛`).
+    Thick,
+}
+
+impl Default for BorderType {
+    fn default() -> BorderType {
+        BorderType::Plain
+    }
+}
+
+struct BorderSymbols {
+    top_left: &'static str,
+    top_right: &'static str,
+    bottom_left: &'static str,
+    bottom_right: &'static str,
+    horizontal: &'static str,
+    vertical: &'static str,
+}
+
+impl BorderType {
+    fn symbols(self) -> BorderSymbols {
+        match self {
+            BorderType::Plain => BorderSymbols {
+                top_left: "┌",
+                top_right: "┐",
+                bottom_left: "└",
+                bottom_right: "┘",
+                horizontal: "─",
+                vertical: "│",
+            },
+            BorderType::Rounded => BorderSymbols {
+                top_left: "╭",
+                top_right: "╮",
+                bottom_left: "╰",
+                bottom_right: "╯",
+                horizontal: "─",
+                vertical: "│",
+            },
+            BorderType::Double => BorderSymbols {
+                top_left: "╔",
+                top_right: "╗",
+                bottom_left: "╚",
+                bottom_right: "╝",
+                horizontal: "═",
+                vertical: "║",
+            },
+            BorderType::Thick => BorderSymbols {
+                top_left: "┏",
+                top_right: "┓",
+                bottom_left: "┗",
+                bottom_right: "┛",
+                horizontal: "━",
+                vertical: "┃",
+            },
+        }
+    }
+}
+
+/// A base container widget providing optional borders, background style, and
+/// a title along the top edge.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Block {
+    title: Option<Line>,
+    title_alignment: Alignment,
+    borders: Borders,
+    border_style: Style,
+    border_type: BorderType,
+    style: Style,
+}
+
+impl Block {
+    /// Creates an empty [`Block`] with no borders.
+    pub fn new() -> Block {
+        Block::default()
+    }
+
+    /// Creates a [`Block`] with [`Borders::ALL`] enabled.
+    pub fn bordered() -> Block {
+        Block::new().borders(Borders::ALL)
+    }
+
+    /// Sets the title displayed along the top border row.
+    pub fn title<T: Into<Line>>(mut self, title: T) -> Block {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Sets how the title is aligned horizontally.
+    pub fn title_alignment(mut self, alignment: Alignment) -> Block {
+        self.title_alignment = alignment;
+        self
+    }
+
+    /// Selects which edges have borders drawn.
+    pub fn borders(mut self, borders: Borders) -> Block {
+        self.borders = borders;
+        self
+    }
+
+    /// Sets the style applied to border glyphs.
+    pub fn border_style(mut self, style: Style) -> Block {
+        self.border_style = style;
+        self
+    }
+
+    /// Selects the box-drawing glyph set for borders.
+    pub fn border_type(mut self, border_type: BorderType) -> Block {
+        self.border_type = border_type;
+        self
+    }
+
+    /// Sets the base style applied across the entire block area.
+    pub fn style(mut self, style: Style) -> Block {
+        self.style = style;
+        self
+    }
+
+    /// Computes the inner content [`Rect`] inside this block's borders.
+    pub fn inner(&self, area: Rect) -> Rect {
+        let mut inner = area;
+        if self.borders.contains(Borders::LEFT) {
+            inner.x = inner.x.saturating_add(1).min(inner.right());
+            inner.width = inner.width.saturating_sub(1);
+        }
+        if self.borders.contains(Borders::TOP) {
+            inner.y = inner.y.saturating_add(1).min(inner.bottom());
+            inner.height = inner.height.saturating_sub(1);
+        }
+        if self.borders.contains(Borders::RIGHT) {
+            inner.width = inner.width.saturating_sub(1);
+        }
+        if self.borders.contains(Borders::BOTTOM) {
+            inner.height = inner.height.saturating_sub(1);
+        }
+        inner
+    }
+}
+
+impl Widget for Block {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let area = area.intersection(buf.area());
+        if area.is_empty() {
+            return;
+        }
+
+        buf.set_style(area, self.style);
+
+        let sym = self.border_type.symbols();
+        let left = area.left();
+        let right = area.right() - 1;
+        let top = area.top();
+        let bottom = area.bottom() - 1;
+
+        if self.borders.contains(Borders::LEFT) {
+            for y in top..=bottom {
+                let cell = buf.get_mut(left, y);
+                cell.set_symbol(sym.vertical);
+                cell.skip = false;
+                cell.set_style(self.border_style);
+            }
+        }
+        if self.borders.contains(Borders::RIGHT) {
+            for y in top..=bottom {
+                let cell = buf.get_mut(right, y);
+                cell.set_symbol(sym.vertical);
+                cell.skip = false;
+                cell.set_style(self.border_style);
+            }
+        }
+        if self.borders.contains(Borders::TOP) {
+            for x in left..=right {
+                let cell = buf.get_mut(x, top);
+                cell.set_symbol(sym.horizontal);
+                cell.skip = false;
+                cell.set_style(self.border_style);
+            }
+        }
+        if self.borders.contains(Borders::BOTTOM) {
+            for x in left..=right {
+                let cell = buf.get_mut(x, bottom);
+                cell.set_symbol(sym.horizontal);
+                cell.skip = false;
+                cell.set_style(self.border_style);
+            }
+        }
+
+        if self.borders.contains(Borders::TOP | Borders::LEFT) {
+            let cell = buf.get_mut(left, top);
+            cell.set_symbol(sym.top_left);
+            cell.set_style(self.border_style);
+        }
+        if self.borders.contains(Borders::TOP | Borders::RIGHT) {
+            let cell = buf.get_mut(right, top);
+            cell.set_symbol(sym.top_right);
+            cell.set_style(self.border_style);
+        }
+        if self.borders.contains(Borders::BOTTOM | Borders::LEFT) {
+            let cell = buf.get_mut(left, bottom);
+            cell.set_symbol(sym.bottom_left);
+            cell.set_style(self.border_style);
+        }
+        if self.borders.contains(Borders::BOTTOM | Borders::RIGHT) {
+            let cell = buf.get_mut(right, bottom);
+            cell.set_symbol(sym.bottom_right);
+            cell.set_style(self.border_style);
+        }
+
+        if let Some(title) = self.title {
+            let left_inset: u16 = if self.borders.contains(Borders::LEFT) {
+                1
+            } else {
+                0
+            };
+            let right_inset: u16 = if self.borders.contains(Borders::RIGHT) {
+                1
+            } else {
+                0
+            };
+            let avail_width = area
+                .width
+                .saturating_sub(left_inset)
+                .saturating_sub(right_inset);
+            if avail_width > 0 {
+                let title_width = (title.width().min(avail_width as usize)) as u16;
+                let align = title.alignment.unwrap_or(self.title_alignment);
+                let offset = match align {
+                    Alignment::Left => 0,
+                    Alignment::Center => (avail_width - title_width) / 2,
+                    Alignment::Right => avail_width - title_width,
+                };
+                let start_x = left.saturating_add(left_inset).saturating_add(offset);
+                buf.set_line(start_x, top, &title, avail_width.saturating_sub(offset));
+            }
+        }
+    }
+}

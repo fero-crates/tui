@@ -1,0 +1,513 @@
+//! Geometry primitives (`Rect`, `Margin`) and a constraint-based [`Layout`]
+//! solver for splitting terminal areas into nested panes.
+//!
+//! # Examples
+//!
+//! ```
+//! use tui::layout::{Constraint, Layout, Rect};
+//!
+//! let area = Rect::new(0, 0, 80, 24);
+//! let chunks = Layout::vertical(&[
+//!     Constraint::Length(3),
+//!     Constraint::Fill(1),
+//!     Constraint::Length(1),
+//! ])
+//! .split(area);
+//!
+//! assert_eq!(chunks[0], Rect::new(0, 0, 80, 3));
+//! assert_eq!(chunks[1], Rect::new(0, 3, 80, 20));
+//! assert_eq!(chunks[2], Rect::new(0, 23, 80, 1));
+//! ```
+
+/// Horizontal and vertical insets applied around a [`Rect`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Margin {
+    /// Columns inset from both the left and right edges.
+    pub horizontal: u16,
+    /// Rows inset from both the top and bottom edges.
+    pub vertical: u16,
+}
+
+impl Margin {
+    /// Creates a new [`Margin`] with the given horizontal and vertical insets.
+    pub const fn new(horizontal: u16, vertical: u16) -> Margin {
+        Margin {
+            horizontal,
+            vertical,
+        }
+    }
+}
+
+/// Text or title alignment inside a bounding area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Alignment {
+    /// Align to the left edge.
+    Left,
+    /// Center horizontally within the area.
+    Center,
+    /// Align to the right edge.
+    Right,
+}
+
+impl Default for Alignment {
+    fn default() -> Alignment {
+        Alignment::Left
+    }
+}
+
+/// An axis-aligned rectangle in cell coordinates.
+///
+/// Coordinates use `0`-based `(x, y)` with `(0, 0)` at the top-left corner of
+/// the terminal or surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Rect {
+    /// Left column coordinate.
+    pub x: u16,
+    /// Top row coordinate.
+    pub y: u16,
+    /// Width in columns.
+    pub width: u16,
+    /// Height in rows.
+    pub height: u16,
+}
+
+impl Rect {
+    /// An empty rectangle at `(0, 0)`.
+    pub const ZERO: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    };
+
+    /// Creates a new [`Rect`].
+    pub const fn new(x: u16, y: u16, width: u16, height: u16) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Returns the left-most column (`x`).
+    pub const fn left(self) -> u16 {
+        self.x
+    }
+
+    /// Returns the exclusive right-most column (`x + width`, saturating).
+    pub const fn right(self) -> u16 {
+        self.x.saturating_add(self.width)
+    }
+
+    /// Returns the top-most row (`y`).
+    pub const fn top(self) -> u16 {
+        self.y
+    }
+
+    /// Returns the exclusive bottom-most row (`y + height`, saturating).
+    pub const fn bottom(self) -> u16 {
+        self.y.saturating_add(self.height)
+    }
+
+    /// Returns the total number of cells (`width * height`).
+    pub const fn area(self) -> u32 {
+        (self.width as u32) * (self.height as u32)
+    }
+
+    /// Returns `true` if either `width` or `height` is `0`.
+    pub const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// Returns the overlapping region of `self` and `other`, or [`Rect::ZERO`]
+    /// if they do not intersect.
+    pub fn intersection(self, other: Rect) -> Rect {
+        let x1 = self.x.max(other.x);
+        let y1 = self.y.max(other.y);
+        let x2 = self.right().min(other.right());
+        let y2 = self.bottom().min(other.bottom());
+        if x1 < x2 && y1 < y2 {
+            Rect::new(x1, y1, x2 - x1, y2 - y1)
+        } else {
+            Rect::ZERO
+        }
+    }
+
+    /// Returns the smallest bounding rectangle that contains both `self` and
+    /// `other`.
+    pub fn union(self, other: Rect) -> Rect {
+        let x1 = self.x.min(other.x);
+        let y1 = self.y.min(other.y);
+        let x2 = self.right().max(other.right());
+        let y2 = self.bottom().max(other.bottom());
+        Rect::new(x1, y1, x2.saturating_sub(x1), y2.saturating_sub(y1))
+    }
+
+    /// Returns `true` if cell `(x, y)` lies inside `self`.
+    pub const fn contains(self, x: u16, y: u16) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    /// Shrinks `self` by `margin` on each side, returning [`Rect::ZERO`] if
+    /// the margin exceeds the rectangle's dimensions.
+    pub const fn inner(self, margin: Margin) -> Rect {
+        let doubled_h = margin.horizontal.saturating_mul(2);
+        let doubled_v = margin.vertical.saturating_mul(2);
+        if self.width < doubled_h || self.height < doubled_v {
+            return Rect::ZERO;
+        }
+        Rect::new(
+            self.x.saturating_add(margin.horizontal),
+            self.y.saturating_add(margin.vertical),
+            self.width - doubled_h,
+            self.height - doubled_v,
+        )
+    }
+
+    /// Clamps `self` so that its position and size fit entirely within `other`.
+    pub fn clamp(self, other: Rect) -> Rect {
+        let width = self.width.min(other.width);
+        let height = self.height.min(other.height);
+        let max_x = other.right().saturating_sub(width);
+        let max_y = other.bottom().saturating_sub(height);
+        let x = self.x.clamp(other.x, max_x);
+        let y = self.y.clamp(other.y, max_y);
+        Rect::new(x, y, width, height)
+    }
+}
+
+/// Primary split axis for [`Layout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Direction {
+    /// Split left-to-right into columns.
+    Horizontal,
+    /// Split top-to-bottom into rows.
+    Vertical,
+}
+
+impl Default for Direction {
+    fn default() -> Direction {
+        Direction::Vertical
+    }
+}
+
+/// Sizing rule for a single segment in a [`Layout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Constraint {
+    /// Fixed size in cells.
+    Length(u16),
+    /// Minimum size in cells; expands to absorb leftover space when no
+    /// [`Constraint::Fill`] segments are present.
+    Min(u16),
+    /// Maximum size in cells; takes up to this size and shrinks first when
+    /// space is tight.
+    Max(u16),
+    /// Percentage of the available axis space (`0..=100`).
+    Percentage(u16),
+    /// Fractional ratio `numerator / denominator` of the available axis space.
+    Ratio(u32, u32),
+    /// Proportional share of remaining space after other constraints are
+    /// satisfied.
+    Fill(u16),
+}
+
+/// Splits a [`Rect`] along a [`Direction`] according to a list of
+/// [`Constraint`]s, optional [`Margin`], and inter-segment spacing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    direction: Direction,
+    constraints: Vec<Constraint>,
+    margin: Margin,
+    spacing: u16,
+}
+
+impl Default for Layout {
+    fn default() -> Layout {
+        Layout {
+            direction: Direction::Vertical,
+            constraints: Vec::new(),
+            margin: Margin::default(),
+            spacing: 0,
+        }
+    }
+}
+
+impl Layout {
+    /// Creates a new [`Layout`] with the given direction and constraints.
+    pub fn new(direction: Direction, constraints: &[Constraint]) -> Layout {
+        Layout {
+            direction,
+            constraints: constraints.to_vec(),
+            margin: Margin::default(),
+            spacing: 0,
+        }
+    }
+
+    /// Creates a horizontal [`Layout`] splitting left-to-right.
+    pub fn horizontal(constraints: &[Constraint]) -> Layout {
+        Layout::new(Direction::Horizontal, constraints)
+    }
+
+    /// Creates a vertical [`Layout`] splitting top-to-bottom.
+    pub fn vertical(constraints: &[Constraint]) -> Layout {
+        Layout::new(Direction::Vertical, constraints)
+    }
+
+    /// Sets the split direction.
+    pub fn direction(mut self, direction: Direction) -> Layout {
+        self.direction = direction;
+        self
+    }
+
+    /// Replaces the layout constraints.
+    pub fn constraints(mut self, constraints: &[Constraint]) -> Layout {
+        self.constraints = constraints.to_vec();
+        self
+    }
+
+    /// Sets a uniform margin on all sides.
+    pub fn margin(mut self, margin: u16) -> Layout {
+        self.margin = Margin::new(margin, margin);
+        self
+    }
+
+    /// Sets the horizontal (left and right) margin.
+    pub fn horizontal_margin(mut self, horizontal: u16) -> Layout {
+        self.margin.horizontal = horizontal;
+        self
+    }
+
+    /// Sets the vertical (top and bottom) margin.
+    pub fn vertical_margin(mut self, vertical: u16) -> Layout {
+        self.margin.vertical = vertical;
+        self
+    }
+
+    /// Sets the spacing in cells inserted between adjacent segments.
+    pub fn spacing(mut self, spacing: u16) -> Layout {
+        self.spacing = spacing;
+        self
+    }
+
+    /// Splits `area` into one [`Rect`] per constraint.
+    pub fn split(&self, area: Rect) -> Vec<Rect> {
+        let n = self.constraints.len();
+        if n == 0 {
+            return Vec::new();
+        }
+
+        let inner = area.inner(self.margin);
+        if inner.is_empty() {
+            return vec![Rect::ZERO; n];
+        }
+
+        let total: u16 = match self.direction {
+            Direction::Horizontal => inner.width,
+            Direction::Vertical => inner.height,
+        };
+
+        let gap_count = (n - 1) as u32;
+        let total_spacing = (self.spacing as u32).saturating_mul(gap_count);
+        let available: u16 = (total as u32).saturating_sub(total_spacing) as u16;
+
+        let sizes = solve_constraints(&self.constraints, available);
+
+        let mut rects = Vec::with_capacity(n);
+        let mut pos = match self.direction {
+            Direction::Horizontal => inner.x,
+            Direction::Vertical => inner.y,
+        };
+        let limit = match self.direction {
+            Direction::Horizontal => inner.right(),
+            Direction::Vertical => inner.bottom(),
+        };
+
+        for (i, &size) in sizes.iter().enumerate() {
+            let clamped_pos = pos.min(limit);
+            let clamped_size = size.min(limit.saturating_sub(clamped_pos));
+            let rect = match self.direction {
+                Direction::Horizontal => {
+                    Rect::new(clamped_pos, inner.y, clamped_size, inner.height)
+                }
+                Direction::Vertical => Rect::new(inner.x, clamped_pos, inner.width, clamped_size),
+            };
+            rects.push(rect);
+            pos = clamped_pos.saturating_add(clamped_size);
+            if i + 1 < n {
+                pos = pos.saturating_add(self.spacing);
+            }
+        }
+
+        rects
+    }
+}
+
+fn solve_constraints(constraints: &[Constraint], available: u16) -> Vec<u16> {
+    let n = constraints.len();
+    let mut sizes: Vec<u16> = Vec::with_capacity(n);
+    let mut sum: u32 = 0;
+
+    for &c in constraints {
+        let req = match c {
+            Constraint::Length(v) => v,
+            Constraint::Min(v) => v,
+            Constraint::Max(v) => v,
+            Constraint::Percentage(p) => {
+                let p = p.min(100) as u32;
+                ((available as u32) * p / 100) as u16
+            }
+            Constraint::Ratio(num, den) => {
+                if den == 0 {
+                    0
+                } else {
+                    (((available as u64) * (num as u64)) / (den as u64)).min(available as u64)
+                        as u16
+                }
+            }
+            Constraint::Fill(_) => 0,
+        };
+        sizes.push(req);
+        sum += req as u32;
+    }
+
+    let avail = available as u32;
+
+    if sum < avail {
+        let remaining = avail - sum;
+        // First distribute leftover space among Fill constraints
+        // proportionally.
+        let mut total_fill_weight: u64 = 0;
+        for &c in constraints {
+            if let Constraint::Fill(w) = c {
+                total_fill_weight += w as u64;
+            }
+        }
+
+        if total_fill_weight > 0 {
+            let mut distributed: u32 = 0;
+            let mut remainders: Vec<(usize, u64)> = Vec::new();
+            for (i, &c) in constraints.iter().enumerate() {
+                if let Constraint::Fill(w) = c {
+                    if w > 0 {
+                        let num = (remaining as u64) * (w as u64);
+                        let share = (num / total_fill_weight) as u32;
+                        let rem = num % total_fill_weight;
+                        sizes[i] = sizes[i].saturating_add(share as u16);
+                        distributed += share;
+                        remainders.push((i, rem));
+                    }
+                }
+            }
+            let mut leftover = remaining.saturating_sub(distributed);
+            // Distribute rounding remainder to highest fractional remainders
+            // (stable left-to-right).
+            remainders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            for (idx, _) in remainders {
+                if leftover == 0 {
+                    break;
+                }
+                sizes[idx] = sizes[idx].saturating_add(1);
+                leftover -= 1;
+            }
+        } else {
+            // No positive Fill constraints: expand Min constraints evenly.
+            let min_indices: Vec<usize> = constraints
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| match c {
+                    Constraint::Min(_) => Some(i),
+                    _ => None,
+                })
+                .collect();
+            if !min_indices.is_empty() {
+                let count = min_indices.len() as u32;
+                let base = remaining / count;
+                let mut extra = remaining % count;
+                for idx in min_indices {
+                    let add = base
+                        + if extra > 0 {
+                            extra -= 1;
+                            1
+                        } else {
+                            0
+                        };
+                    sizes[idx] = sizes[idx].saturating_add(add as u16);
+                }
+            }
+        }
+    } else if sum > avail {
+        let mut excess = sum - avail;
+        // Shrink in reverse priority order: Max -> Percentage/Ratio -> Length
+        // -> Min.
+        let priority_tiers: [fn(Constraint) -> bool; 4] = [
+            |c| matches!(c, Constraint::Max(_)),
+            |c| matches!(c, Constraint::Percentage(_) | Constraint::Ratio(_, _)),
+            |c| matches!(c, Constraint::Length(_)),
+            |c| matches!(c, Constraint::Min(_)),
+        ];
+
+        for tier in priority_tiers {
+            if excess == 0 {
+                break;
+            }
+            shrink_tier(constraints, &mut sizes, tier, &mut excess);
+        }
+    }
+
+    sizes
+}
+
+fn shrink_tier(
+    constraints: &[Constraint],
+    sizes: &mut [u16],
+    matches_tier: fn(Constraint) -> bool,
+    excess: &mut u32,
+) {
+    let mut tier_sum: u32 = 0;
+    let mut indices: Vec<usize> = Vec::new();
+    for (i, &c) in constraints.iter().enumerate() {
+        if matches_tier(c) && sizes[i] > 0 {
+            tier_sum += sizes[i] as u32;
+            indices.push(i);
+        }
+    }
+    if tier_sum == 0 {
+        return;
+    }
+
+    if tier_sum <= *excess {
+        for idx in indices {
+            sizes[idx] = 0;
+        }
+        *excess -= tier_sum;
+        return;
+    }
+
+    // Proportionally reduce this tier by `to_cut = *excess`.
+    let to_cut = *excess;
+    let mut cut_so_far: u32 = 0;
+    let mut remainders: Vec<(usize, u64)> = Vec::with_capacity(indices.len());
+    for &idx in &indices {
+        let num = (sizes[idx] as u64) * (to_cut as u64);
+        let share = (num / (tier_sum as u64)) as u32;
+        let rem = num % (tier_sum as u64);
+        let actual = share.min(sizes[idx] as u32);
+        sizes[idx] -= actual as u16;
+        cut_so_far += actual;
+        remainders.push((idx, rem));
+    }
+
+    let mut rem_cut = to_cut.saturating_sub(cut_so_far);
+    remainders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (idx, _) in remainders {
+        if rem_cut == 0 {
+            break;
+        }
+        if sizes[idx] > 0 {
+            sizes[idx] -= 1;
+            rem_cut -= 1;
+        }
+    }
+    *excess = rem_cut;
+}

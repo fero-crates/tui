@@ -1,0 +1,13 @@
+[package]
+name = "tui"
+version = "0.1.0"
+description = "Cell-grid terminal UI framework with layout solver, Unicode-aware double-buffered rendering, and core widgets"
+license = "MIT"
+repository = "https://github.com/fero-crates/tui"
+authors = ["Fero Contributors"]
+categories = ["command-line-utilities", "gui"]
+keywords = ["tui", "terminal", "ui", "widgets", "ratatui"]
+
+[dependencies]
+term = "0.2"
+unicode = "0.1"

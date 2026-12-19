@@ -1,0 +1,328 @@
+//! Colors, text attribute modifiers, and composable [`Style`] values.
+//!
+//! # Examples
+//!
+//! ```
+//! use tui::style::{Color, Modifier, Style};
+//!
+//! let base = Style::new().fg(Color::White).bg(Color::Black).bold();
+//! let accent = Style::new().fg(Color::Cyan).italic();
+//! let merged = base.patch(accent);
+//!
+//! assert_eq!(merged.fg, Some(Color::Cyan));
+//! assert_eq!(merged.bg, Some(Color::Black));
+//! assert!(merged.add_modifier.contains(Modifier::BOLD | Modifier::ITALIC));
+//! ```
+
+use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Sub, SubAssign};
+
+/// Terminal foreground or background color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Color {
+    /// Reset to the terminal's default color.
+    Reset,
+    /// Standard ANSI black (SGR 30 / 40).
+    Black,
+    /// Standard ANSI red (SGR 31 / 41).
+    Red,
+    /// Standard ANSI green (SGR 32 / 42).
+    Green,
+    /// Standard ANSI yellow (SGR 33 / 43).
+    Yellow,
+    /// Standard ANSI blue (SGR 34 / 44).
+    Blue,
+    /// Standard ANSI magenta (SGR 35 / 45).
+    Magenta,
+    /// Standard ANSI cyan (SGR 36 / 46).
+    Cyan,
+    /// Standard ANSI white / light gray (SGR 37 / 47).
+    Gray,
+    /// Bright ANSI black / dark gray (SGR 90 / 100).
+    DarkGray,
+    /// Bright ANSI red (SGR 91 / 101).
+    LightRed,
+    /// Bright ANSI green (SGR 92 / 102).
+    LightGreen,
+    /// Bright ANSI yellow (SGR 93 / 103).
+    LightYellow,
+    /// Bright ANSI blue (SGR 94 / 104).
+    LightBlue,
+    /// Bright ANSI magenta (SGR 95 / 105).
+    LightMagenta,
+    /// Bright ANSI cyan (SGR 96 / 106).
+    LightCyan,
+    /// Bright ANSI white (SGR 97 / 107).
+    White,
+    /// 256-color palette index (`0..=255`).
+    Indexed(u8),
+    /// 24-bit truecolor `(r, g, b)`.
+    Rgb(u8, u8, u8),
+}
+
+impl Default for Color {
+    fn default() -> Color {
+        Color::Reset
+    }
+}
+
+/// Bitflag set of SGR text styling modifiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Modifier(u16);
+
+impl Modifier {
+    /// No modifiers active.
+    pub const EMPTY: Modifier = Modifier(0);
+    /// Bold / increased intensity (SGR 1).
+    pub const BOLD: Modifier = Modifier(1 << 0);
+    /// Dim / faint intensity (SGR 2).
+    pub const DIM: Modifier = Modifier(1 << 1);
+    /// Italic text (SGR 3).
+    pub const ITALIC: Modifier = Modifier(1 << 2);
+    /// Underlined text (SGR 4).
+    pub const UNDERLINED: Modifier = Modifier(1 << 3);
+    /// Slow blink (SGR 5).
+    pub const SLOW_BLINK: Modifier = Modifier(1 << 4);
+    /// Rapid blink (SGR 6).
+    pub const RAPID_BLINK: Modifier = Modifier(1 << 5);
+    /// Swapped foreground and background colors (SGR 7).
+    pub const REVERSED: Modifier = Modifier(1 << 6);
+    /// Concealed / hidden text (SGR 8).
+    pub const HIDDEN: Modifier = Modifier(1 << 7);
+    /// Strikethrough / crossed-out text (SGR 9).
+    pub const CROSSED_OUT: Modifier = Modifier(1 << 8);
+    /// All known modifier bits combined.
+    pub const ALL: Modifier = Modifier(0x01FF);
+
+    /// Returns the raw bitmask.
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// Constructs a [`Modifier`] from raw bits, ignoring unknown bits.
+    pub const fn from_bits_truncate(bits: u16) -> Modifier {
+        Modifier(bits & Modifier::ALL.0)
+    }
+
+    /// Returns `true` if no modifier bits are set.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` if all bits in `other` are set in `self`.
+    pub const fn contains(self, other: Modifier) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns `true` if any bit in `other` is set in `self`.
+    pub const fn intersects(self, other: Modifier) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    /// Sets all bits in `other`.
+    pub fn insert(&mut self, other: Modifier) {
+        self.0 |= other.0;
+    }
+
+    /// Clears all bits in `other`.
+    pub fn remove(&mut self, other: Modifier) {
+        self.0 &= !other.0;
+    }
+
+    /// Returns the union of `self` and `other`.
+    pub const fn union(self, other: Modifier) -> Modifier {
+        Modifier(self.0 | other.0)
+    }
+
+    /// Returns the intersection of `self` and `other`.
+    pub const fn intersection(self, other: Modifier) -> Modifier {
+        Modifier(self.0 & other.0)
+    }
+
+    /// Returns bits present in `self` that are not in `other`.
+    pub const fn difference(self, other: Modifier) -> Modifier {
+        Modifier(self.0 & !other.0)
+    }
+}
+
+impl BitOr for Modifier {
+    type Output = Modifier;
+
+    fn bitor(self, rhs: Modifier) -> Modifier {
+        Modifier(self.0 | rhs.0)
+    }
+}
+
+impl BitOrAssign for Modifier {
+    fn bitor_assign(&mut self, rhs: Modifier) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl BitAnd for Modifier {
+    type Output = Modifier;
+
+    fn bitand(self, rhs: Modifier) -> Modifier {
+        Modifier(self.0 & rhs.0)
+    }
+}
+
+impl BitAndAssign for Modifier {
+    fn bitand_assign(&mut self, rhs: Modifier) {
+        self.0 &= rhs.0;
+    }
+}
+
+impl Sub for Modifier {
+    type Output = Modifier;
+
+    fn sub(self, rhs: Modifier) -> Modifier {
+        Modifier(self.0 & !rhs.0)
+    }
+}
+
+impl SubAssign for Modifier {
+    fn sub_assign(&mut self, rhs: Modifier) {
+        self.0 &= !rhs.0;
+    }
+}
+
+/// Composable visual style patch for terminal cells and styled text.
+///
+/// Unset (`None`) color fields leave underlying cell colors unchanged when
+/// applied or patched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Style {
+    /// Foreground color override.
+    pub fg: Option<Color>,
+    /// Background color override.
+    pub bg: Option<Color>,
+    /// Modifiers to enable.
+    pub add_modifier: Modifier,
+    /// Modifiers to disable.
+    pub sub_modifier: Modifier,
+}
+
+impl Style {
+    /// Returns an empty [`Style`] that makes no visual changes.
+    pub const fn new() -> Style {
+        Style {
+            fg: None,
+            bg: None,
+            add_modifier: Modifier::EMPTY,
+            sub_modifier: Modifier::EMPTY,
+        }
+    }
+
+    /// Returns a [`Style`] that resets foreground, background, and all
+    /// modifiers to their terminal defaults.
+    pub const fn reset() -> Style {
+        Style {
+            fg: Some(Color::Reset),
+            bg: Some(Color::Reset),
+            add_modifier: Modifier::EMPTY,
+            sub_modifier: Modifier::ALL,
+        }
+    }
+
+    /// Sets the foreground color.
+    pub const fn fg(mut self, color: Color) -> Style {
+        self.fg = Some(color);
+        self
+    }
+
+    /// Sets the background color.
+    pub const fn bg(mut self, color: Color) -> Style {
+        self.bg = Some(color);
+        self
+    }
+
+    /// Adds `modifier` to the enabled set and removes it from the disabled set.
+    pub fn add_modifier(mut self, modifier: Modifier) -> Style {
+        self.sub_modifier.remove(modifier);
+        self.add_modifier.insert(modifier);
+        self
+    }
+
+    /// Adds `modifier` to the disabled set and removes it from the enabled set.
+    pub fn remove_modifier(mut self, modifier: Modifier) -> Style {
+        self.add_modifier.remove(modifier);
+        self.sub_modifier.insert(modifier);
+        self
+    }
+
+    /// Enables [`Modifier::BOLD`].
+    pub fn bold(self) -> Style {
+        self.add_modifier(Modifier::BOLD)
+    }
+
+    /// Enables [`Modifier::DIM`].
+    pub fn dim(self) -> Style {
+        self.add_modifier(Modifier::DIM)
+    }
+
+    /// Enables [`Modifier::ITALIC`].
+    pub fn italic(self) -> Style {
+        self.add_modifier(Modifier::ITALIC)
+    }
+
+    /// Enables [`Modifier::UNDERLINED`].
+    pub fn underlined(self) -> Style {
+        self.add_modifier(Modifier::UNDERLINED)
+    }
+
+    /// Enables [`Modifier::SLOW_BLINK`].
+    pub fn slow_blink(self) -> Style {
+        self.add_modifier(Modifier::SLOW_BLINK)
+    }
+
+    /// Enables [`Modifier::REVERSED`].
+    pub fn reversed(self) -> Style {
+        self.add_modifier(Modifier::REVERSED)
+    }
+
+    /// Enables [`Modifier::HIDDEN`].
+    pub fn hidden(self) -> Style {
+        self.add_modifier(Modifier::HIDDEN)
+    }
+
+    /// Enables [`Modifier::CROSSED_OUT`].
+    pub fn crossed_out(self) -> Style {
+        self.add_modifier(Modifier::CROSSED_OUT)
+    }
+
+    /// Disables [`Modifier::BOLD`].
+    pub fn not_bold(self) -> Style {
+        self.remove_modifier(Modifier::BOLD)
+    }
+
+    /// Disables [`Modifier::DIM`].
+    pub fn not_dim(self) -> Style {
+        self.remove_modifier(Modifier::DIM)
+    }
+
+    /// Disables [`Modifier::ITALIC`].
+    pub fn not_italic(self) -> Style {
+        self.remove_modifier(Modifier::ITALIC)
+    }
+
+    /// Disables [`Modifier::UNDERLINED`].
+    pub fn not_underlined(self) -> Style {
+        self.remove_modifier(Modifier::UNDERLINED)
+    }
+
+    /// Disables [`Modifier::REVERSED`].
+    pub fn not_reversed(self) -> Style {
+        self.remove_modifier(Modifier::REVERSED)
+    }
+
+    /// Combines `self` with `other`, with `other`'s specified fields taking
+    /// precedence over `self`.
+    pub fn patch(self, other: Style) -> Style {
+        Style {
+            fg: other.fg.or(self.fg),
+            bg: other.bg.or(self.bg),
+            add_modifier: (self.add_modifier - other.sub_modifier) | other.add_modifier,
+            sub_modifier: (self.sub_modifier - other.add_modifier) | other.sub_modifier,
+        }
+    }
+}

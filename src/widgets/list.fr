@@ -1,0 +1,350 @@
+//! Selectable, scrollable [`List`] widget with [`ListItem`] and [`ListState`].
+
+use unicode::width::str_width;
+
+use crate::{
+    buffer::Buffer,
+    layout::Rect,
+    style::Style,
+    text::{Line, Text},
+    widgets::{Block, StatefulWidget, Widget},
+};
+
+/// A single entry inside a [`List`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListItem {
+    content: Text,
+    style: Style,
+}
+
+impl ListItem {
+    /// Creates a new [`ListItem`] from any type convertible into [`Text`].
+    pub fn new<T: Into<Text>>(content: T) -> ListItem {
+        ListItem {
+            content: content.into(),
+            style: Style::default(),
+        }
+    }
+
+    /// Sets the style for this list item.
+    pub fn style(mut self, style: Style) -> ListItem {
+        self.style = style;
+        self
+    }
+
+    /// Returns the number of vertical rows required by this item (at least 1).
+    pub fn height(&self) -> usize {
+        self.content.height().max(1)
+    }
+}
+
+impl From<&str> for ListItem {
+    fn from(s: &str) -> ListItem {
+        ListItem::new(s)
+    }
+}
+
+impl From<String> for ListItem {
+    fn from(s: String) -> ListItem {
+        ListItem::new(s)
+    }
+}
+
+impl From<Line> for ListItem {
+    fn from(line: Line) -> ListItem {
+        ListItem::new(line)
+    }
+}
+
+impl From<Text> for ListItem {
+    fn from(text: Text) -> ListItem {
+        ListItem::new(text)
+    }
+}
+
+/// Persistent selection and scroll offset state for [`List`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListState {
+    offset: usize,
+    selected: Option<usize>,
+}
+
+impl ListState {
+    /// Creates an unselected [`ListState`] at offset `0`.
+    pub fn new() -> ListState {
+        ListState::default()
+    }
+
+    /// Sets the initially selected item index.
+    pub fn with_selected(mut self, selected: Option<usize>) -> ListState {
+        self.selected = selected;
+        self
+    }
+
+    /// Sets the initial scroll offset.
+    pub fn with_offset(mut self, offset: usize) -> ListState {
+        self.offset = offset;
+        self
+    }
+
+    /// Returns the currently selected item index, if any.
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// Updates the selected item index.
+    pub fn select(&mut self, index: Option<usize>) {
+        self.selected = index;
+        if index.is_none() {
+            self.offset = 0;
+        }
+    }
+
+    /// Selects the first item (`Some(0)`).
+    pub fn select_first(&mut self) {
+        self.selected = Some(0);
+    }
+
+    /// Advances the selection to the next item (or `0` if nothing was
+    /// selected).
+    pub fn select_next(&mut self) {
+        self.selected = Some(match self.selected {
+            Some(i) => i.saturating_add(1),
+            None => 0,
+        });
+    }
+
+    /// Moves the selection to the previous item (saturating at `0`).
+    pub fn select_previous(&mut self) {
+        self.selected = Some(match self.selected {
+            Some(i) => i.saturating_sub(1),
+            None => 0,
+        });
+    }
+
+    /// Returns the index of the first visible item.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// Returns a mutable reference to the scroll offset.
+    pub fn offset_mut(&mut self) -> &mut usize {
+        &mut self.offset
+    }
+}
+
+/// A vertical list of [`ListItem`]s with optional highlight style, selection
+/// indicator symbol, and surrounding [`Block`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct List {
+    block: Option<Block>,
+    items: Vec<ListItem>,
+    style: Style,
+    highlight_style: Style,
+    highlight_symbol: Option<String>,
+}
+
+impl List {
+    /// Creates a new [`List`] from an iterator of items convertible into
+    /// [`ListItem`].
+    pub fn new<I, T>(items: I) -> List
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<ListItem>,
+    {
+        List {
+            block: None,
+            items: items.into_iter().map(Into::into).collect(),
+            style: Style::default(),
+            highlight_style: Style::default(),
+            highlight_symbol: None,
+        }
+    }
+
+    /// Wraps the list inside a [`Block`].
+    pub fn block(mut self, block: Block) -> List {
+        self.block = Some(block);
+        self
+    }
+
+    /// Sets the base style for the list area.
+    pub fn style(mut self, style: Style) -> List {
+        self.style = style;
+        self
+    }
+
+    /// Sets the style applied to the currently selected item.
+    pub fn highlight_style(mut self, style: Style) -> List {
+        self.highlight_style = style;
+        self
+    }
+
+    /// Sets the prefix symbol rendered before the selected item (e.g., `"> "`).
+    pub fn highlight_symbol<T: Into<String>>(mut self, symbol: T) -> List {
+        self.highlight_symbol = Some(symbol.into());
+        self
+    }
+
+    fn compute_viewport_range(
+        &self,
+        selected: Option<usize>,
+        offset: usize,
+        max_height: usize,
+    ) -> (usize, usize) {
+        let len = self.items.len();
+        if len == 0 || max_height == 0 {
+            return (0, 0);
+        }
+
+        let mut start = offset.min(len - 1);
+        if let Some(sel) = selected {
+            let sel = sel.min(len - 1);
+            if sel < start {
+                start = sel;
+            }
+            // Advance `start` if `sel` falls below the visible viewport height.
+            loop {
+                let mut used_h: usize = 0;
+                let mut visible_end = start;
+                while visible_end < len {
+                    let ih = self.items[visible_end].height();
+                    if used_h + ih > max_height {
+                        break;
+                    }
+                    used_h += ih;
+                    visible_end += 1;
+                }
+                if sel < visible_end || start >= sel {
+                    return (start, visible_end);
+                }
+                start += 1;
+            }
+        }
+
+        let mut used_h: usize = 0;
+        let mut end = start;
+        while end < len {
+            let ih = self.items[end].height();
+            if used_h + ih > max_height {
+                break;
+            }
+            used_h += ih;
+            end += 1;
+        }
+        (start, end)
+    }
+}
+
+impl StatefulWidget for List {
+    type State = ListState;
+
+    fn render(self, area: Rect, buf: &mut Buffer, state: &mut ListState) {
+        let area = area.intersection(buf.area());
+        if area.is_empty() {
+            return;
+        }
+
+        buf.set_style(area, self.style);
+        let list_area = match self.block.as_ref() {
+            Some(block) => {
+                let inner = block.inner(area);
+                block.clone().render(area, buf);
+                inner
+            }
+            None => area,
+        };
+
+        if list_area.is_empty() || self.items.is_empty() {
+            return;
+        }
+
+        // Clamp selection if items shrunk.
+        if let Some(sel) = state.selected {
+            if sel >= self.items.len() {
+                state.selected = Some(self.items.len() - 1);
+            }
+        }
+
+        let (start, end) =
+            self.compute_viewport_range(state.selected, state.offset, list_area.height as usize);
+        state.offset = start;
+
+        let highlight_sym = self.highlight_symbol.as_deref().unwrap_or("");
+        let sym_width = str_width(highlight_sym) as u16;
+        let blank_prefix = " ".repeat(sym_width as usize);
+
+        let mut cur_y = list_area.top();
+        for idx in start..end {
+            let item = &self.items[idx];
+            let is_selected = state.selected == Some(idx);
+            let item_height = item.height().min((list_area.bottom() - cur_y) as usize) as u16;
+            let item_area = Rect::new(list_area.x, cur_y, list_area.width, item_height);
+
+            let base_item_style = self.style.patch(item.style);
+            buf.set_style(item_area, base_item_style);
+
+            let content_x = list_area.x.saturating_add(sym_width);
+            let content_w = list_area.width.saturating_sub(sym_width);
+
+            if item.content.lines.is_empty() {
+                if sym_width > 0 {
+                    let prefix = if is_selected {
+                        highlight_sym
+                    } else {
+                        &blank_prefix
+                    };
+                    buf.set_stringn(
+                        list_area.x,
+                        cur_y,
+                        prefix,
+                        list_area.width as usize,
+                        base_item_style,
+                    );
+                }
+            } else {
+                for (line_idx, line) in item
+                    .content
+                    .lines
+                    .iter()
+                    .take(item_height as usize)
+                    .enumerate()
+                {
+                    let y = cur_y + line_idx as u16;
+                    if sym_width > 0 {
+                        let prefix = if is_selected && line_idx == 0 {
+                            highlight_sym
+                        } else {
+                            &blank_prefix
+                        };
+                        buf.set_stringn(
+                            list_area.x,
+                            y,
+                            prefix,
+                            list_area.width as usize,
+                            base_item_style,
+                        );
+                    }
+                    if content_w > 0 {
+                        let mut styled_line = line.clone();
+                        styled_line.style =
+                            base_item_style.patch(item.content.style).patch(line.style);
+                        buf.set_line(content_x, y, &styled_line, content_w);
+                    }
+                }
+            }
+
+            if is_selected {
+                buf.set_style(item_area, self.highlight_style);
+            }
+
+            cur_y = cur_y.saturating_add(item_height);
+        }
+    }
+}
+
+impl Widget for List {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let mut state = ListState::default();
+        StatefulWidget::render(self, area, buf, &mut state);
+    }
+}

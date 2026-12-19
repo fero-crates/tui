@@ -1,0 +1,657 @@
+//! Shared cell-grid [`Buffer`] and [`Cell`] types.
+//!
+//! [`Buffer`] is the frontend-agnostic intermediate representation shared by
+//! terminal renderers ([`crate::backend::TermBackend`]), snapshot test
+//! backends ([`crate::backend::TestBackend`]), and GPU/window frontends.
+//!
+//! Text writes are grapheme-cluster-aware via `unicode::grapheme::graphemes`
+//! and `unicode::width::str_width`. Double-width CJK ideographs and emoji
+//! occupy two horizontal cells, marking the trailing cell with `skip = true`,
+//! and partial overwrites automatically clear broken halves so no dangling
+//! glyphs remain.
+//!
+//! # Examples
+//!
+//! ```
+//! use tui::{
+//!     buffer::Buffer,
+//!     layout::Rect,
+//!     style::{Color, Style},
+//! };
+//!
+//! let mut buf = Buffer::empty(Rect::new(0, 0, 10, 1));
+//! let (end_x, _) = buf.set_string(0, 0, "Hi 世界", Style::new().fg(Color::Yellow));
+//! assert_eq!(end_x, 7);
+//! assert_eq!(buf.get(3, 0).symbol(), "世");
+//! assert!(buf.get(4, 0).skip);
+//! assert_eq!(buf.get(5, 0).symbol(), "界");
+//! assert!(buf.get(6, 0).skip);
+//! ```
+
+use unicode::{grapheme::graphemes, width::str_width};
+
+use crate::{
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+};
+
+/// A single cell in a [`Buffer`] grid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    /// UTF-8 grapheme cluster displayed in this cell (defaults to `" "`).
+    pub symbol: String,
+    /// Foreground color of the cell.
+    pub fg: Color,
+    /// Background color of the cell.
+    pub bg: Color,
+    /// Active SGR attribute modifiers.
+    pub modifier: Modifier,
+    /// When `true`, this cell is the trailing half of a preceding double-width
+    /// character and is not emitted directly by terminal backends.
+    pub skip: bool,
+}
+
+impl Default for Cell {
+    fn default() -> Cell {
+        Cell {
+            symbol: String::from(" "),
+            fg: Color::Reset,
+            bg: Color::Reset,
+            modifier: Modifier::EMPTY,
+            skip: false,
+        }
+    }
+}
+
+impl Cell {
+    /// Creates a new [`Cell`] displaying `symbol` with default colors and
+    /// modifiers.
+    pub fn new<T: Into<String>>(symbol: T) -> Cell {
+        Cell {
+            symbol: symbol.into(),
+            fg: Color::Reset,
+            bg: Color::Reset,
+            modifier: Modifier::EMPTY,
+            skip: false,
+        }
+    }
+
+    /// Returns the grapheme cluster stored in this cell.
+    #[inline]
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
+    /// Replaces the cell's grapheme symbol, reusing the existing string buffer.
+    #[inline]
+    pub fn set_symbol(&mut self, symbol: &str) -> &mut Cell {
+        self.symbol.clear();
+        self.symbol.push_str(symbol);
+        self
+    }
+
+    /// Replaces the cell's symbol with a single Unicode scalar value.
+    #[inline]
+    pub fn set_char(&mut self, ch: char) -> &mut Cell {
+        self.symbol.clear();
+        self.symbol.push(ch);
+        self
+    }
+
+    /// Sets the foreground color.
+    #[inline]
+    pub fn set_fg(&mut self, fg: Color) -> &mut Cell {
+        self.fg = fg;
+        self
+    }
+
+    /// Sets the background color.
+    #[inline]
+    pub fn set_bg(&mut self, bg: Color) -> &mut Cell {
+        self.bg = bg;
+        self
+    }
+
+    /// Sets the skip flag (trailing cell of a wide character).
+    #[inline]
+    pub fn set_skip(&mut self, skip: bool) -> &mut Cell {
+        self.skip = skip;
+        self
+    }
+
+    /// Applies `style` onto this cell. Unset (`None`) colors in `style` leave
+    /// existing cell colors intact.
+    #[inline]
+    pub fn set_style(&mut self, style: Style) -> &mut Cell {
+        if let Some(fg) = style.fg {
+            self.fg = fg;
+        }
+        if let Some(bg) = style.bg {
+            self.bg = bg;
+        }
+        self.modifier.insert(style.add_modifier);
+        self.modifier.remove(style.sub_modifier);
+        self
+    }
+
+    /// Returns a [`Style`] representing this cell's current foreground,
+    /// background, and modifiers.
+    #[inline]
+    pub fn style(&self) -> Style {
+        Style {
+            fg: Some(self.fg),
+            bg: Some(self.bg),
+            add_modifier: self.modifier,
+            sub_modifier: Modifier::EMPTY,
+        }
+    }
+
+    /// Resets this cell to an unstyled blank space (`" "`, `Color::Reset`,
+    /// `Modifier::EMPTY`, `skip = false`).
+    #[inline]
+    pub fn reset(&mut self) {
+        self.symbol.clear();
+        self.symbol.push(' ');
+        self.fg = Color::Reset;
+        self.bg = Color::Reset;
+        self.modifier = Modifier::EMPTY;
+        self.skip = false;
+    }
+}
+
+/// A 2D grid of styled [`Cell`]s covering a [`Rect`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Buffer {
+    area: Rect,
+    content: Vec<Cell>,
+}
+
+impl Buffer {
+    /// Allocates a [`Buffer`] covering `area`, filled with default blank cells.
+    pub fn empty(area: Rect) -> Buffer {
+        Buffer::filled(area, Cell::default())
+    }
+
+    /// Allocates a [`Buffer`] covering `area`, filled with clones of `cell`.
+    pub fn filled(area: Rect, cell: Cell) -> Buffer {
+        let len = area.area() as usize;
+        Buffer {
+            area,
+            content: vec![cell; len],
+        }
+    }
+
+    /// Creates a [`Buffer`] sized to hold `lines` (width = maximum display
+    /// width across all lines, height = `lines.len()`), rendering each line
+    /// with the default style.
+    ///
+    /// Useful for building expected frames in snapshot tests.
+    pub fn with_lines(lines: &[&str]) -> Buffer {
+        let height = lines.len() as u16;
+        let mut max_width: usize = 0;
+        for line in lines {
+            let w = str_width(line);
+            if w > max_width {
+                max_width = w;
+            }
+        }
+        let width = max_width.min(u16::MAX as usize) as u16;
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+        let style = Style::default();
+        for (y, line) in lines.iter().enumerate() {
+            buf.set_string(0, y as u16, line, style);
+        }
+        buf
+    }
+
+    /// Returns the bounding [`Rect`] of this buffer.
+    #[inline]
+    pub fn area(&self) -> Rect {
+        self.area
+    }
+
+    /// Returns all cells in row-major order.
+    #[inline]
+    pub fn content(&self) -> &[Cell] {
+        &self.content
+    }
+
+    /// Returns a mutable slice of all cells in row-major order.
+    #[inline]
+    pub fn content_mut(&mut self) -> &mut [Cell] {
+        &mut self.content
+    }
+
+    /// Converts `(x, y)` coordinates into a flat index into
+    /// [`Buffer::content`].
+    ///
+    /// Panics if `(x, y)` is outside [`Buffer::area`].
+    #[inline]
+    pub fn index_of(&self, x: u16, y: u16) -> usize {
+        assert!(
+            self.area.contains(x, y),
+            "Buffer index ({}, {}) out of bounds for area {:?}",
+            x,
+            y,
+            self.area
+        );
+        ((y - self.area.y) as usize) * (self.area.width as usize) + ((x - self.area.x) as usize)
+    }
+
+    /// Checked version of [`Buffer::index_of`] returning `None` if `(x, y)` is
+    /// out of bounds.
+    #[inline]
+    pub fn try_index_of(&self, x: u16, y: u16) -> Option<usize> {
+        if !self.area.contains(x, y) {
+            return None;
+        }
+        Some(
+            ((y - self.area.y) as usize) * (self.area.width as usize)
+                + ((x - self.area.x) as usize),
+        )
+    }
+
+    /// Converts a flat index in [`Buffer::content`] back to `(x, y)`
+    /// coordinates.
+    #[inline]
+    pub fn pos_of(&self, index: usize) -> (u16, u16) {
+        assert!(
+            index < self.content.len(),
+            "Buffer flat index {} out of bounds for len {}",
+            index,
+            self.content.len()
+        );
+        let w = self.area.width as usize;
+        let x = self.area.x + (index % w) as u16;
+        let y = self.area.y + (index / w) as u16;
+        (x, y)
+    }
+
+    /// Returns an immutable reference to the [`Cell`] at `(x, y)`.
+    ///
+    /// Panics if `(x, y)` is outside [`Buffer::area`].
+    #[inline]
+    pub fn get(&self, x: u16, y: u16) -> &Cell {
+        let idx = self.index_of(x, y);
+        &self.content[idx]
+    }
+
+    /// Returns a mutable reference to the [`Cell`] at `(x, y)`.
+    ///
+    /// Panics if `(x, y)` is outside [`Buffer::area`].
+    #[inline]
+    pub fn get_mut(&mut self, x: u16, y: u16) -> &mut Cell {
+        let idx = self.index_of(x, y);
+        &mut self.content[idx]
+    }
+
+    /// Writes `s` starting at `(x, y)` with `style`, clipping at the right
+    /// edge of the buffer. Returns the `(next_x, y)` position immediately
+    /// after the last written cell.
+    pub fn set_string(&mut self, x: u16, y: u16, s: &str, style: Style) -> (u16, u16) {
+        self.set_stringn(x, y, s, usize::MAX, style)
+    }
+
+    /// Writes at most `max_width` display columns of `s` starting at `(x, y)`
+    /// with `style`.
+    ///
+    /// Handles extended grapheme clusters and double-width CJK/Emoji
+    /// characters, setting trailing cells to `skip = true` and clearing any
+    /// half-overwritten wide characters at the start or end of the written run.
+    /// Returns the `(next_x, y)` position after the last written cell.
+    pub fn set_stringn(
+        &mut self,
+        x: u16,
+        y: u16,
+        s: &str,
+        max_width: usize,
+        style: Style,
+    ) -> (u16, u16) {
+        if max_width == 0 || y < self.area.y || y >= self.area.bottom() || x >= self.area.right() {
+            return (x, y);
+        }
+
+        let max_w_u16 = max_width.min(u16::MAX as usize) as u16;
+        let max_x = self.area.right().min(x.saturating_add(max_w_u16));
+        let row_base = ((y - self.area.y) as usize) * (self.area.width as usize);
+
+        // Fast path for pure ASCII strings starting within bounds.
+        if s.is_ascii() && x >= self.area.x {
+            let bytes = s.as_bytes();
+            let mut cur_x = x;
+            let mut wrote_any = false;
+
+            for (i, &b) in bytes.iter().enumerate() {
+                if cur_x >= max_x {
+                    break;
+                }
+                // Skip ASCII control characters (display width 0).
+                if b < 0x20 || b == 0x7F {
+                    continue;
+                }
+                let col = (cur_x - self.area.x) as usize;
+                let idx = row_base + col;
+                if !wrote_any {
+                    wrote_any = true;
+                    if self.content[idx].skip && col > 0 {
+                        let prev = &mut self.content[idx - 1];
+                        prev.set_symbol(" ");
+                        prev.skip = false;
+                    }
+                }
+                let cell = &mut self.content[idx];
+                cell.set_symbol(&s[i..i + 1]);
+                cell.skip = false;
+                cell.set_style(style);
+                cur_x += 1;
+            }
+
+            if wrote_any && cur_x < self.area.right() {
+                let trailing_idx = row_base + ((cur_x - self.area.x) as usize);
+                if self.content[trailing_idx].skip {
+                    let next = &mut self.content[trailing_idx];
+                    next.set_symbol(" ");
+                    next.skip = false;
+                }
+            }
+
+            return (cur_x, y);
+        }
+
+        // General Unicode grapheme-aware path.
+        let mut cur_x = x;
+        let mut wrote_any = false;
+
+        for g in graphemes(s) {
+            let w = str_width(g);
+            if w == 0 {
+                continue;
+            }
+            let w_u16 = w.min(u16::MAX as usize) as u16;
+
+            // Clip graphemes that start to the left of `self.area.x`.
+            if cur_x < self.area.x {
+                let next_x = cur_x.saturating_add(w_u16);
+                if next_x <= self.area.x {
+                    cur_x = next_x;
+                    continue;
+                }
+                // A wide grapheme straddling `self.area.x`: advance past it and
+                // leave spaces for the visible trailing columns.
+                cur_x = next_x.min(max_x);
+                continue;
+            }
+
+            if cur_x.saturating_add(w_u16) > max_x {
+                break;
+            }
+
+            let col = (cur_x - self.area.x) as usize;
+            let idx = row_base + col;
+            if !wrote_any {
+                wrote_any = true;
+                if self.content[idx].skip && col > 0 {
+                    let prev = &mut self.content[idx - 1];
+                    prev.set_symbol(" ");
+                    prev.skip = false;
+                }
+            }
+
+            let cell = &mut self.content[idx];
+            cell.set_symbol(g);
+            cell.skip = false;
+            cell.set_style(style);
+
+            for offset in 1..w {
+                let trail_idx = idx + offset;
+                let trail = &mut self.content[trail_idx];
+                trail.set_symbol(" ");
+                trail.skip = true;
+                trail.set_style(style);
+            }
+
+            cur_x = cur_x.saturating_add(w_u16);
+        }
+
+        // If our run stopped immediately before the trailing half of a
+        // previously written wide character, clear that orphaned skip cell.
+        if wrote_any && cur_x < self.area.right() {
+            let trailing_idx = row_base + ((cur_x - self.area.x) as usize);
+            if self.content[trailing_idx].skip {
+                let next = &mut self.content[trailing_idx];
+                next.set_symbol(" ");
+                next.skip = false;
+            }
+        }
+
+        (cur_x, y)
+    }
+
+    /// Writes a styled [`Span`] starting at `(x, y)` up to `max_width` columns.
+    pub fn set_span(&mut self, x: u16, y: u16, span: &Span, max_width: u16) -> (u16, u16) {
+        self.set_stringn(x, y, &span.content, max_width as usize, span.style)
+    }
+
+    /// Writes a styled [`Line`] starting at `(x, y)` up to `max_width` columns.
+    pub fn set_line(&mut self, x: u16, y: u16, line: &Line, max_width: u16) -> (u16, u16) {
+        let mut remaining = max_width;
+        let mut cur_x = x;
+        for span in &line.spans {
+            if remaining == 0 {
+                break;
+            }
+            let effective_style = line.style.patch(span.style);
+            let (next_x, _) =
+                self.set_stringn(cur_x, y, &span.content, remaining as usize, effective_style);
+            let advanced = next_x.saturating_sub(cur_x);
+            cur_x = next_x;
+            remaining = remaining.saturating_sub(advanced);
+        }
+        (cur_x, y)
+    }
+
+    /// Patches `style` onto every cell within `area` (clamped to the buffer's
+    /// bounds).
+    pub fn set_style(&mut self, area: Rect, style: Style) {
+        let target = self.area.intersection(area);
+        if target.is_empty() {
+            return;
+        }
+        let width = self.area.width as usize;
+        for y in target.top()..target.bottom() {
+            let row_base = ((y - self.area.y) as usize) * width;
+            let start_col = (target.left() - self.area.x) as usize;
+            let end_col = (target.right() - self.area.x) as usize;
+            for col in start_col..end_col {
+                self.content[row_base + col].set_style(style);
+            }
+        }
+    }
+
+    /// Resets every cell in the buffer to its default blank state without
+    /// reallocating the underlying cell storage.
+    pub fn reset(&mut self) {
+        for cell in &mut self.content {
+            cell.reset();
+        }
+    }
+
+    /// Resizes the buffer to cover `area` and resets all cells to blank.
+    pub fn resize(&mut self, area: Rect) {
+        let len = area.area() as usize;
+        if self.content.len() > len {
+            self.content.truncate(len);
+        } else {
+            self.content.resize(len, Cell::default());
+        }
+        self.area = area;
+        self.reset();
+    }
+
+    /// Merges `other` onto `self`, expanding `self.area()` to the union of both
+    /// areas if necessary and overwriting overlapping cells with `other`.
+    pub fn merge(&mut self, other: &Buffer) {
+        if other.area.is_empty() {
+            return;
+        }
+        let new_area = if self.area.is_empty() {
+            other.area
+        } else {
+            self.area.union(other.area)
+        };
+
+        if new_area != self.area {
+            let mut next = Buffer::empty(new_area);
+            for y in self.area.top()..self.area.bottom() {
+                for x in self.area.left()..self.area.right() {
+                    let src_idx = self.index_of(x, y);
+                    let dst_idx = next.index_of(x, y);
+                    next.content[dst_idx] = self.content[src_idx].clone();
+                }
+            }
+            self.area = next.area;
+            self.content = next.content;
+        }
+
+        let dst_w = self.area.width as usize;
+        let src_w = other.area.width as usize;
+        for y in other.area.top()..other.area.bottom() {
+            let dst_row = ((y - self.area.y) as usize) * dst_w;
+            let src_row = ((y - other.area.y) as usize) * src_w;
+            let left_col = (other.area.left() - self.area.x) as usize;
+
+            // If merging overwrites the trailing half of an existing wide char
+            // at the left edge, clear its leading half.
+            if left_col > 0 && self.content[dst_row + left_col].skip {
+                let prev = &mut self.content[dst_row + left_col - 1];
+                prev.set_symbol(" ");
+                prev.skip = false;
+            }
+
+            for x_off in 0..src_w {
+                self.content[dst_row + left_col + x_off] = other.content[src_row + x_off].clone();
+            }
+
+            // If merging leaves an orphaned trailing half to the right, clear
+            // it.
+            let right_col = left_col + src_w;
+            if right_col < dst_w && self.content[dst_row + right_col].skip {
+                let next = &mut self.content[dst_row + right_col];
+                next.set_symbol(" ");
+                next.skip = false;
+            }
+        }
+    }
+
+    /// Computes the minimal list of changed `(x, y, &Cell)` updates needed to
+    /// transition a terminal display from `self` (previous frame) to `other`
+    /// (current frame).
+    ///
+    /// Trailing cells (`skip == true`) of double-width characters in `other`
+    /// are never emitted, and overwriting a double-width character from `self`
+    /// invalidates its trailing column so no ghost halves remain on screen.
+    pub fn diff<'a>(&self, other: &'a Buffer) -> Vec<(u16, u16, &'a Cell)> {
+        let mut updates: Vec<(u16, u16, &'a Cell)> = Vec::new();
+        if other.area.is_empty() {
+            return updates;
+        }
+
+        let w = other.area.width as usize;
+        let h = other.area.height as usize;
+
+        if self.area == other.area {
+            for y_off in 0..h {
+                let row_base = y_off * w;
+                let y = other.area.y + y_off as u16;
+                let mut invalidated: usize = 0;
+
+                for x_off in 0..w {
+                    let idx = row_base + x_off;
+                    let next_cell = &other.content[idx];
+                    let prev_cell = &self.content[idx];
+                    let prev_is_wide = x_off + 1 < w && self.content[idx + 1].skip;
+
+                    if next_cell.skip {
+                        if prev_is_wide {
+                            invalidated = 1;
+                        }
+                        continue;
+                    }
+
+                    if next_cell != prev_cell || invalidated > 0 {
+                        updates.push((other.area.x + x_off as u16, y, next_cell));
+                        if invalidated > 0 {
+                            invalidated -= 1;
+                        }
+                        if prev_is_wide {
+                            invalidated = invalidated.max(1);
+                        }
+                    }
+                }
+            }
+            return updates;
+        }
+
+        // General path when `self.area != other.area`.
+        for y_off in 0..h {
+            let row_base = y_off * w;
+            let y = other.area.y + y_off as u16;
+            let mut invalidated: usize = 0;
+
+            for x_off in 0..w {
+                let x = other.area.x + x_off as u16;
+                let next_cell = &other.content[row_base + x_off];
+                let prev_cell = self.try_index_of(x, y).map(|i| &self.content[i]);
+                let prev_is_wide = self
+                    .try_index_of(x.saturating_add(1), y)
+                    .map(|i| self.content[i].skip)
+                    .unwrap_or(false);
+
+                if next_cell.skip {
+                    if prev_is_wide {
+                        invalidated = 1;
+                    }
+                    continue;
+                }
+
+                let changed = match prev_cell {
+                    Some(prev) => next_cell != prev,
+                    None => true,
+                };
+
+                if changed || invalidated > 0 {
+                    updates.push((x, y, next_cell));
+                    if invalidated > 0 {
+                        invalidated -= 1;
+                    }
+                    if prev_is_wide {
+                        invalidated = invalidated.max(1);
+                    }
+                }
+            }
+        }
+
+        updates
+    }
+
+    /// Renders each row of the buffer into a `String`, omitting trailing
+    /// `skip` cells of double-width characters.
+    pub fn lines(&self) -> Vec<String> {
+        let w = self.area.width as usize;
+        let h = self.area.height as usize;
+        let mut out = Vec::with_capacity(h);
+        for y_off in 0..h {
+            let row_base = y_off * w;
+            let mut line = String::with_capacity(w);
+            for x_off in 0..w {
+                let cell = &self.content[row_base + x_off];
+                if !cell.skip {
+                    line.push_str(&cell.symbol);
+                }
+            }
+            out.push(line);
+        }
+        out
+    }
+}

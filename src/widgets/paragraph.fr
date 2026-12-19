@@ -1,0 +1,395 @@
+//! Multi-line [`Paragraph`] widget with UAX #14 word/CJK wrapping, scrolling,
+//! alignment, and optional [`Block`] border.
+
+use unicode::{grapheme::graphemes, linebreak::linebreaks, width::str_width};
+
+use crate::{
+    buffer::Buffer,
+    layout::{Alignment, Rect},
+    style::Style,
+    text::{Line, Text},
+    widgets::{Block, Widget},
+};
+
+/// Line-wrapping configuration for [`Paragraph`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wrap {
+    /// When `true`, leading/trailing spaces on wrapped lines are trimmed.
+    pub trim: bool,
+}
+
+/// A multi-line text widget supporting optional [`Block`] framing, UAX #14
+/// soft-wrapping, vertical/horizontal scrolling, and text alignment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Paragraph {
+    block: Option<Block>,
+    style: Style,
+    wrap: Option<Wrap>,
+    text: Text,
+    scroll: (u16, u16),
+    alignment: Alignment,
+}
+
+impl Paragraph {
+    /// Creates a new [`Paragraph`] displaying `text`.
+    pub fn new<T: Into<Text>>(text: T) -> Paragraph {
+        Paragraph {
+            block: None,
+            style: Style::default(),
+            wrap: None,
+            text: text.into(),
+            scroll: (0, 0),
+            alignment: Alignment::Left,
+        }
+    }
+
+    /// Wraps the paragraph inside a [`Block`].
+    pub fn block(mut self, block: Block) -> Paragraph {
+        self.block = Some(block);
+        self
+    }
+
+    /// Sets the base style for the paragraph's area and text.
+    pub fn style(mut self, style: Style) -> Paragraph {
+        self.style = style;
+        self
+    }
+
+    /// Enables soft-wrapping according to `wrap`.
+    pub fn wrap(mut self, wrap: Wrap) -> Paragraph {
+        self.wrap = Some(wrap);
+        self
+    }
+
+    /// Sets the `(vertical_rows, horizontal_cols)` scroll offset.
+    pub fn scroll(mut self, offset: (u16, u16)) -> Paragraph {
+        self.scroll = offset;
+        self
+    }
+
+    /// Sets the default horizontal [`Alignment`] for lines in this paragraph.
+    pub fn alignment(mut self, alignment: Alignment) -> Paragraph {
+        self.alignment = alignment;
+        self
+    }
+}
+
+struct VisualLine {
+    pieces: Vec<(String, Style)>,
+    width: usize,
+    alignment: Alignment,
+}
+
+impl Widget for Paragraph {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let area = area.intersection(buf.area());
+        if area.is_empty() {
+            return;
+        }
+
+        buf.set_style(area, self.style);
+        let text_area = match self.block {
+            Some(block) => {
+                let inner = block.inner(area);
+                block.render(area, buf);
+                inner
+            }
+            None => area,
+        };
+
+        if text_area.is_empty() {
+            return;
+        }
+
+        let max_width = text_area.width as usize;
+        let base_style = self.style.patch(self.text.style);
+        let default_align = self.text.alignment.unwrap_or(self.alignment);
+
+        let mut visual_lines: Vec<VisualLine> = Vec::new();
+        for line in &self.text.lines {
+            let align = line.alignment.unwrap_or(default_align);
+            let line_style = base_style.patch(line.style);
+            match self.wrap {
+                Some(wrap) => {
+                    wrap_line(line, line_style, align, max_width, wrap, &mut visual_lines);
+                }
+                None => {
+                    visual_lines.push(build_unwrapped_line(
+                        line,
+                        line_style,
+                        align,
+                        self.scroll.1 as usize,
+                    ));
+                }
+            }
+        }
+
+        let scroll_y = self.scroll.0 as usize;
+        let height = text_area.height as usize;
+
+        for (row_idx, vline) in visual_lines.iter().skip(scroll_y).take(height).enumerate() {
+            let y = text_area.y + row_idx as u16;
+            let visible_w = vline.width.min(max_width);
+            let x_offset = match vline.alignment {
+                Alignment::Left => 0,
+                Alignment::Center => (max_width - visible_w) / 2,
+                Alignment::Right => max_width - visible_w,
+            };
+            let mut cur_x = text_area.x + x_offset as u16;
+            let mut remaining = text_area.right().saturating_sub(cur_x) as usize;
+            for (text, style) in &vline.pieces {
+                if remaining == 0 {
+                    break;
+                }
+                let (next_x, _) = buf.set_stringn(cur_x, y, text, remaining, *style);
+                let advanced = next_x.saturating_sub(cur_x) as usize;
+                cur_x = next_x;
+                remaining = remaining.saturating_sub(advanced);
+            }
+        }
+    }
+}
+
+fn flatten_line(line: &Line, line_style: Style) -> (String, Vec<(usize, usize, Style)>) {
+    let mut full = String::new();
+    let mut ranges: Vec<(usize, usize, Style)> = Vec::with_capacity(line.spans.len());
+    for span in &line.spans {
+        let start = full.len();
+        full.push_str(&span.content);
+        let end = full.len();
+        if end > start {
+            ranges.push((start, end, line_style.patch(span.style)));
+        }
+    }
+    (full, ranges)
+}
+
+fn slice_styled(
+    full: &str,
+    ranges: &[(usize, usize, Style)],
+    start: usize,
+    end: usize,
+) -> Vec<(String, Style)> {
+    let mut pieces = Vec::new();
+    if start >= end {
+        return pieces;
+    }
+    for &(r_start, r_end, style) in ranges {
+        if r_end <= start {
+            continue;
+        }
+        if r_start >= end {
+            break;
+        }
+        let s = start.max(r_start);
+        let e = end.min(r_end);
+        if s < e {
+            pieces.push((full[s..e].to_string(), style));
+        }
+    }
+    pieces
+}
+
+fn build_unwrapped_line(
+    line: &Line,
+    line_style: Style,
+    alignment: Alignment,
+    scroll_x: usize,
+) -> VisualLine {
+    let (full, ranges) = flatten_line(line, line_style);
+    if scroll_x == 0 {
+        let width = str_width(&full);
+        let pieces = slice_styled(&full, &ranges, 0, full.len());
+        return VisualLine {
+            pieces,
+            width,
+            alignment,
+        };
+    }
+
+    let mut skipped_cols: usize = 0;
+    let mut start_byte = full.len();
+    let mut offset = 0;
+    for g in graphemes(&full) {
+        if skipped_cols >= scroll_x {
+            start_byte = offset;
+            break;
+        }
+        skipped_cols += str_width(g);
+        offset += g.len();
+    }
+
+    let sub = &full[start_byte..];
+    let width = str_width(sub);
+    let pieces = slice_styled(&full, &ranges, start_byte, full.len());
+    VisualLine {
+        pieces,
+        width,
+        alignment,
+    }
+}
+
+fn trim_end_spaces(s: &str, start: usize, mut end: usize) -> usize {
+    let bytes = s.as_bytes();
+    while end > start && bytes[end - 1] == b' ' {
+        end -= 1;
+    }
+    end
+}
+
+fn trim_start_spaces(s: &str, mut start: usize, end: usize) -> usize {
+    let bytes = s.as_bytes();
+    while start < end && bytes[start] == b' ' {
+        start += 1;
+    }
+    start
+}
+
+fn emit_slice(
+    full: &str,
+    ranges: &[(usize, usize, Style)],
+    start: usize,
+    end: usize,
+    trim: bool,
+    alignment: Alignment,
+    out: &mut Vec<VisualLine>,
+) {
+    let final_end = if trim {
+        trim_end_spaces(full, start, end)
+    } else {
+        end
+    };
+    let width = str_width(&full[start..final_end]);
+    let pieces = slice_styled(full, ranges, start, final_end);
+    out.push(VisualLine {
+        pieces,
+        width,
+        alignment,
+    });
+}
+
+fn wrap_line(
+    line: &Line,
+    line_style: Style,
+    alignment: Alignment,
+    max_width: usize,
+    wrap: Wrap,
+    out: &mut Vec<VisualLine>,
+) {
+    let (full, ranges) = flatten_line(line, line_style);
+    if full.is_empty() {
+        out.push(VisualLine {
+            pieces: Vec::new(),
+            width: 0,
+            alignment,
+        });
+        return;
+    }
+
+    let mut cur_start: usize = 0;
+    let mut cur_end: usize = 0;
+    let mut cur_width: usize = 0;
+    let mut has_cur = false;
+    let mut wrapped_any = false;
+
+    let mut seg_start: usize = 0;
+    for (break_pos, _) in linebreaks(&full) {
+        let mut s_start = seg_start;
+        let s_end = break_pos;
+        seg_start = break_pos;
+
+        if s_start >= s_end {
+            continue;
+        }
+
+        // Trim leading spaces at the start of wrapped continuation lines.
+        if !has_cur && wrapped_any && wrap.trim {
+            s_start = trim_start_spaces(&full, s_start, s_end);
+            if s_start >= s_end {
+                continue;
+            }
+        }
+
+        let trimmed_end = if wrap.trim {
+            trim_end_spaces(&full, s_start, s_end)
+        } else {
+            s_end
+        };
+        let seg_width = str_width(&full[s_start..s_end]);
+        let seg_trimmed_width = str_width(&full[s_start..trimmed_end]);
+
+        if has_cur {
+            if cur_width + seg_trimmed_width <= max_width {
+                cur_end = s_end;
+                cur_width += seg_width;
+                continue;
+            }
+            // Flush current line before placing this segment on a new line.
+            emit_slice(
+                &full, &ranges, cur_start, cur_end, wrap.trim, alignment, out,
+            );
+            has_cur = false;
+            cur_width = 0;
+            wrapped_any = true;
+
+            if wrap.trim {
+                s_start = trim_start_spaces(&full, s_start, s_end);
+                if s_start >= s_end {
+                    continue;
+                }
+            }
+        }
+
+        let trimmed_end = if wrap.trim {
+            trim_end_spaces(&full, s_start, s_end)
+        } else {
+            s_end
+        };
+        let seg_width = str_width(&full[s_start..s_end]);
+        let seg_trimmed_width = str_width(&full[s_start..trimmed_end]);
+
+        if seg_trimmed_width <= max_width {
+            cur_start = s_start;
+            cur_end = s_end;
+            cur_width = seg_width;
+            has_cur = true;
+        } else {
+            // Hard-wrap an oversized unbreakable segment along grapheme
+            // boundaries.
+            let mut g_line_start = s_start;
+            let mut g_pos = s_start;
+            let mut g_width: usize = 0;
+
+            for g in graphemes(&full[s_start..s_end]) {
+                let gw = str_width(g);
+                if g_width > 0 && g_width + gw > max_width {
+                    emit_slice(&full, &ranges, g_line_start, g_pos, false, alignment, out);
+                    g_line_start = g_pos;
+                    g_width = 0;
+                    wrapped_any = true;
+                }
+                g_pos += g.len();
+                g_width += gw;
+            }
+
+            if g_line_start < g_pos {
+                cur_start = g_line_start;
+                cur_end = g_pos;
+                cur_width = g_width;
+                has_cur = true;
+            }
+        }
+    }
+
+    if has_cur {
+        emit_slice(
+            &full, &ranges, cur_start, cur_end, wrap.trim, alignment, out,
+        );
+    } else if !wrapped_any {
+        out.push(VisualLine {
+            pieces: Vec::new(),
+            width: 0,
+            alignment,
+        });
+    }
+}

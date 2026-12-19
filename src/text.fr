@@ -1,0 +1,281 @@
+//! Rich styled text primitives: [`Span`], [`Line`], and [`Text`].
+//!
+//! Display widths are computed with `unicode::width::str_width` so CJK
+//! characters, combining marks, and emoji clusters are measured accurately.
+//!
+//! # Examples
+//!
+//! ```
+//! use tui::{
+//!     style::{Color, Style},
+//!     text::{Line, Span, Text},
+//! };
+//!
+//! let line = Line::from(
+//!     vec![
+//!     Span::raw("Hello, "),
+//!     Span::styled("世界!", Style::new().fg(Color::Green).bold()),
+//! ],
+//! );
+//! assert_eq!(line.width(), 12);
+//!
+//! let text = Text::raw("first\nsecond");
+//! assert_eq!(text.height(), 2);
+//! assert_eq!(text.width(), 6);
+//! ```
+
+use unicode::width::str_width;
+
+use crate::{layout::Alignment, style::Style};
+
+/// A contiguous piece of text sharing a single [`Style`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    /// Text content of the span.
+    pub content: String,
+    /// Visual style applied when rendering this span.
+    pub style: Style,
+}
+
+impl Span {
+    /// Creates an unstyled [`Span`].
+    pub fn raw<T: Into<String>>(content: T) -> Span {
+        Span {
+            content: content.into(),
+            style: Style::default(),
+        }
+    }
+
+    /// Creates a [`Span`] with the given [`Style`].
+    pub fn styled<T: Into<String>>(content: T, style: Style) -> Span {
+        Span {
+            content: content.into(),
+            style,
+        }
+    }
+
+    /// Replaces this span's style.
+    pub fn style(mut self, style: Style) -> Span {
+        self.style = style;
+        self
+    }
+
+    /// Patches `style` onto this span's existing style.
+    pub fn patch_style(&mut self, style: Style) {
+        self.style = self.style.patch(style);
+    }
+
+    /// Returns the display column width of this span using Unicode width rules.
+    pub fn width(&self) -> usize {
+        str_width(&self.content)
+    }
+}
+
+impl From<&str> for Span {
+    fn from(s: &str) -> Span {
+        Span::raw(s)
+    }
+}
+
+impl From<String> for Span {
+    fn from(s: String) -> Span {
+        Span::raw(s)
+    }
+}
+
+/// A single logical line composed of zero or more styled [`Span`]s.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    /// Ordered spans making up the line.
+    pub spans: Vec<Span>,
+    /// Base style applied beneath all spans in this line.
+    pub style: Style,
+    /// Optional per-line horizontal alignment override.
+    pub alignment: Option<Alignment>,
+}
+
+impl Line {
+    /// Creates a single-span unstyled [`Line`].
+    pub fn raw<T: Into<String>>(content: T) -> Line {
+        Line {
+            spans: vec![Span::raw(content)],
+            style: Style::default(),
+            alignment: None,
+        }
+    }
+
+    /// Creates a single-span styled [`Line`].
+    pub fn styled<T: Into<String>>(content: T, style: Style) -> Line {
+        Line {
+            spans: vec![Span::styled(content, style)],
+            style: Style::default(),
+            alignment: None,
+        }
+    }
+
+    /// Creates a [`Line`] from a vector of spans.
+    pub fn from_spans(spans: Vec<Span>) -> Line {
+        Line {
+            spans,
+            style: Style::default(),
+            alignment: None,
+        }
+    }
+
+    /// Returns the slice of spans in this line.
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+
+    /// Sets the line's base style.
+    pub fn style(mut self, style: Style) -> Line {
+        self.style = style;
+        self
+    }
+
+    /// Sets the line's horizontal alignment.
+    pub fn alignment(mut self, alignment: Alignment) -> Line {
+        self.alignment = Some(alignment);
+        self
+    }
+
+    /// Appends a [`Span`] to the end of this line.
+    pub fn push_span<T: Into<Span>>(&mut self, span: T) {
+        self.spans.push(span.into());
+    }
+
+    /// Returns the total display column width of all spans in this line.
+    pub fn width(&self) -> usize {
+        let mut total = 0;
+        for span in &self.spans {
+            total += span.width();
+        }
+        total
+    }
+}
+
+impl From<&str> for Line {
+    fn from(s: &str) -> Line {
+        Line::raw(s)
+    }
+}
+
+impl From<String> for Line {
+    fn from(s: String) -> Line {
+        Line::raw(s)
+    }
+}
+
+impl From<Span> for Line {
+    fn from(span: Span) -> Line {
+        Line::from_spans(vec![span])
+    }
+}
+
+impl From<Vec<Span>> for Line {
+    fn from(spans: Vec<Span>) -> Line {
+        Line::from_spans(spans)
+    }
+}
+
+/// Multi-line styled text composed of [`Line`]s.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Text {
+    /// Ordered lines of text.
+    pub lines: Vec<Line>,
+    /// Base style applied beneath all lines.
+    pub style: Style,
+    /// Optional alignment override for all lines.
+    pub alignment: Option<Alignment>,
+}
+
+impl Text {
+    /// Creates unstyled multi-line [`Text`] by splitting `content` on newlines.
+    pub fn raw<T: Into<String>>(content: T) -> Text {
+        let s = content.into();
+        let lines: Vec<Line> = s.lines().map(Line::raw).collect();
+        Text {
+            lines,
+            style: Style::default(),
+            alignment: None,
+        }
+    }
+
+    /// Creates multi-line [`Text`] with a base [`Style`].
+    pub fn styled<T: Into<String>>(content: T, style: Style) -> Text {
+        Text::raw(content).style(style)
+    }
+
+    /// Creates [`Text`] directly from a vector of [`Line`]s.
+    pub fn from_lines(lines: Vec<Line>) -> Text {
+        Text {
+            lines,
+            style: Style::default(),
+            alignment: None,
+        }
+    }
+
+    /// Sets the base style for all lines.
+    pub fn style(mut self, style: Style) -> Text {
+        self.style = style;
+        self
+    }
+
+    /// Sets the alignment for all lines.
+    pub fn alignment(mut self, alignment: Alignment) -> Text {
+        self.alignment = Some(alignment);
+        self
+    }
+
+    /// Appends a [`Line`] to this text.
+    pub fn push_line<T: Into<Line>>(&mut self, line: T) {
+        self.lines.push(line.into());
+    }
+
+    /// Returns the maximum display column width across all lines.
+    pub fn width(&self) -> usize {
+        let mut max_w = 0;
+        for line in &self.lines {
+            let w = line.width();
+            if w > max_w {
+                max_w = w;
+            }
+        }
+        max_w
+    }
+
+    /// Returns the number of lines.
+    pub fn height(&self) -> usize {
+        self.lines.len()
+    }
+}
+
+impl From<&str> for Text {
+    fn from(s: &str) -> Text {
+        Text::raw(s)
+    }
+}
+
+impl From<String> for Text {
+    fn from(s: String) -> Text {
+        Text::raw(s)
+    }
+}
+
+impl From<Span> for Text {
+    fn from(span: Span) -> Text {
+        Text::from_lines(vec![Line::from(span)])
+    }
+}
+
+impl From<Line> for Text {
+    fn from(line: Line) -> Text {
+        Text::from_lines(vec![line])
+    }
+}
+
+impl From<Vec<Line>> for Text {
+    fn from(lines: Vec<Line>) -> Text {
+        Text::from_lines(lines)
+    }
+}

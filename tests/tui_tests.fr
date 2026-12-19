@@ -1,0 +1,709 @@
+use tui::prelude::*;
+
+// ---------------------------------------------------------------------------
+// Geometry & Layout tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rect_geometry_operations() {
+    let a = Rect::new(2, 3, 10, 5);
+    assert_eq!(a.left(), 2);
+    assert_eq!(a.right(), 12);
+    assert_eq!(a.top(), 3);
+    assert_eq!(a.bottom(), 8);
+    assert_eq!(a.area(), 50);
+    assert!(!a.is_empty());
+    assert!(Rect::ZERO.is_empty());
+    assert!(Rect::new(1, 1, 0, 5).is_empty());
+    assert!(Rect::new(1, 1, 5, 0).is_empty());
+
+    assert!(a.contains(2, 3));
+    assert!(a.contains(11, 7));
+    assert!(!a.contains(12, 7));
+    assert!(!a.contains(11, 8));
+    assert!(!a.contains(1, 3));
+
+    let b = Rect::new(8, 5, 10, 6);
+    assert_eq!(a.intersection(b), Rect::new(8, 5, 4, 3));
+    assert_eq!(a.union(b), Rect::new(2, 3, 16, 8));
+
+    let disjoint = Rect::new(20, 20, 4, 4);
+    assert_eq!(a.intersection(disjoint), Rect::ZERO);
+
+    assert_eq!(a.inner(Margin::new(2, 1)), Rect::new(4, 4, 6, 3));
+    assert_eq!(a.inner(Margin::new(6, 1)), Rect::ZERO);
+
+    let outer = Rect::new(5, 5, 10, 10);
+    assert_eq!(Rect::new(0, 0, 4, 4).clamp(outer), Rect::new(5, 5, 4, 4));
+    assert_eq!(Rect::new(20, 20, 4, 4).clamp(outer), Rect::new(11, 11, 4, 4));
+    assert_eq!(Rect::new(0, 0, 30, 30).clamp(outer), outer);
+}
+
+#[test]
+fn layout_constraints_length_fill_min_max_percentage_ratio() {
+    let area = Rect::new(0, 0, 100, 30);
+
+    // Length + Fill + Length
+    let chunks = Layout::horizontal(&[
+        Constraint::Length(10),
+        Constraint::Fill(1),
+        Constraint::Length(20),
+    ])
+    .split(area);
+    assert_eq!(chunks[0], Rect::new(0, 0, 10, 30));
+    assert_eq!(chunks[1], Rect::new(10, 0, 70, 30));
+    assert_eq!(chunks[2], Rect::new(80, 0, 20, 30));
+
+    // Weighted Fill with remainder distribution
+    let fills = Layout::horizontal(&[
+        Constraint::Fill(1),
+        Constraint::Fill(2),
+        Constraint::Fill(1),
+    ])
+    .split(Rect::new(0, 0, 10, 4));
+    assert_eq!(fills[0].width + fills[1].width + fills[2].width, 10);
+    assert_eq!(fills[1].width, 5);
+
+    // Percentage
+    let pct = Layout::horizontal(&[
+        Constraint::Percentage(25),
+        Constraint::Percentage(75),
+    ])
+    .split(Rect::new(0, 0, 80, 10));
+    assert_eq!(pct[0], Rect::new(0, 0, 20, 10));
+    assert_eq!(pct[1], Rect::new(20, 0, 60, 10));
+
+    // Ratio
+    let ratios = Layout::vertical(&[Constraint::Ratio(1, 3), Constraint::Ratio(2, 3)])
+        .split(Rect::new(0, 0, 50, 90));
+    assert_eq!(ratios[0], Rect::new(0, 0, 50, 30));
+    assert_eq!(ratios[1], Rect::new(0, 30, 50, 60));
+
+    // Min absorbs excess when no Fill is present
+    let mins = Layout::horizontal(&[Constraint::Length(15), Constraint::Min(10)])
+        .split(Rect::new(0, 0, 80, 5));
+    assert_eq!(mins[0], Rect::new(0, 0, 15, 5));
+    assert_eq!(mins[1], Rect::new(15, 0, 65, 5));
+
+    // Min vs Fill: Min stays at minimum, Fill takes remainder
+    let min_fill = Layout::horizontal(&[Constraint::Min(20), Constraint::Fill(1)])
+        .split(Rect::new(0, 0, 80, 5));
+    assert_eq!(min_fill[0].width, 20);
+    assert_eq!(min_fill[1].width, 60);
+
+    // Max shrinks first when over-constrained
+    let max_tight = Layout::horizontal(&[Constraint::Max(30), Constraint::Length(25)])
+        .split(Rect::new(0, 0, 40, 5));
+    assert_eq!(max_tight[0].width, 15);
+    assert_eq!(max_tight[1].width, 25);
+}
+
+#[test]
+fn layout_margin_and_spacing() {
+    let area = Rect::new(0, 0, 26, 12);
+    let chunks = Layout::horizontal(&[Constraint::Fill(1), Constraint::Fill(1)])
+        .margin(2)
+        .spacing(2)
+        .split(area);
+    // inner = (2, 2, 22, 8); minus spacing 2 => available 20 => 10 each
+    assert_eq!(chunks[0], Rect::new(2, 2, 10, 8));
+    assert_eq!(chunks[1], Rect::new(14, 2, 10, 8));
+}
+
+// ---------------------------------------------------------------------------
+// Style & Rich Text tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn style_modifiers_and_patching() {
+    let mut m = Modifier::BOLD | Modifier::ITALIC;
+    assert!(m.contains(Modifier::BOLD));
+    assert!(m.contains(Modifier::ITALIC));
+    assert!(!m.contains(Modifier::UNDERLINED));
+    m.insert(Modifier::UNDERLINED);
+    assert!(m.contains(Modifier::BOLD | Modifier::UNDERLINED));
+    m.remove(Modifier::ITALIC);
+    assert!(!m.contains(Modifier::ITALIC));
+
+    let base = Style::new().fg(Color::White).bg(Color::Black).bold().italic();
+    let patch = Style::new().fg(Color::Red).not_bold().underlined();
+    let combined = base.patch(patch);
+    assert_eq!(combined.fg, Some(Color::Red));
+    assert_eq!(combined.bg, Some(Color::Black));
+    assert!(!combined.add_modifier.contains(Modifier::BOLD));
+    assert!(combined.add_modifier.contains(Modifier::ITALIC | Modifier::UNDERLINED));
+    assert!(combined.sub_modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn text_unicode_widths() {
+    let span = Span::styled("Hello 世界 👨‍👩‍👧‍👦", Style::new().fg(Color::Cyan));
+    assert_eq!(span.width(), 13);
+
+    let line = Line::from(vec![Span::raw("a"), Span::raw("中"), Span::raw("e\u{0301}")]);
+    assert_eq!(line.width(), 4);
+    assert_eq!(line.spans().len(), 3);
+
+    let text = Text::raw("abc\n你好世界");
+    assert_eq!(text.height(), 2);
+    assert_eq!(text.width(), 8);
+}
+
+// ---------------------------------------------------------------------------
+// Buffer wide-character & diff tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn buffer_cjk_emoji_and_partial_overwrite_cleanup() {
+    let mut buf = Buffer::empty(Rect::new(0, 0, 8, 1));
+    let (end_x, _) = buf.set_string(0, 0, "a中😀b", Style::default());
+    // a(1) + 中(2) + 😀(2) + b(1) = 6
+    assert_eq!(end_x, 6);
+    assert_eq!(buf.get(0, 0).symbol(), "a");
+    assert_eq!(buf.get(1, 0).symbol(), "中");
+    assert!(buf.get(2, 0).skip);
+    assert_eq!(buf.get(3, 0).symbol(), "😀");
+    assert!(buf.get(4, 0).skip);
+    assert_eq!(buf.get(5, 0).symbol(), "b");
+
+    // Overwrite trailing half of '中' at x=2 with 'X': leading half at x=1 must clear to ' '!
+    buf.set_string(2, 0, "X", Style::default());
+    assert_eq!(buf.get(1, 0).symbol(), " ");
+    assert!(!buf.get(1, 0).skip);
+    assert_eq!(buf.get(2, 0).symbol(), "X");
+    assert!(!buf.get(2, 0).skip);
+
+    // Overwrite leading half of '😀' at x=3 with 'Y': trailing half at x=4 must clear!
+    buf.set_string(3, 0, "Y", Style::default());
+    assert_eq!(buf.get(3, 0).symbol(), "Y");
+    assert_eq!(buf.get(4, 0).symbol(), " ");
+    assert!(!buf.get(4, 0).skip);
+
+    // Clipping: width-2 char at final column 7 must not overflow or write half-glyph.
+    let mut clip_buf = Buffer::empty(Rect::new(0, 0, 5, 1));
+    let (cx, _) = clip_buf.set_string(0, 0, "abcd中", Style::default());
+    assert_eq!(cx, 4);
+    assert_eq!(clip_buf.get(4, 0).symbol(), " ");
+}
+
+#[test]
+fn buffer_diff_minimal_and_wide_char_invalidation() {
+    let area = Rect::new(0, 0, 6, 1);
+
+    // Identical buffers produce empty diff.
+    let mut prev = Buffer::empty(area);
+    prev.set_string(0, 0, "Hi 世界", Style::default());
+    let next = prev.clone();
+    assert!(prev.diff(&next).is_empty());
+
+    // Changing one narrow char emits only 1 cell.
+    let mut one_edit = prev.clone();
+    one_edit.set_string(1, 0, "!", Style::default());
+    let d1 = prev.diff(&one_edit);
+    assert_eq!(d1.len(), 1);
+    assert_eq!(d1[0].0, 1);
+    assert_eq!(d1[0].2.symbol(), "!");
+
+    // Replacing wide '世' (cols 3,4) with "a " must emit BOTH col 3 and col 4 so no ghost half stays.
+    let mut narrow_over_wide = prev.clone();
+    narrow_over_wide.set_string(3, 0, "a", Style::default());
+    let d2 = prev.diff(&narrow_over_wide);
+    let coords: Vec<(u16, &str)> = d2.iter().map(|&(x, _, c)| (x, c.symbol())).collect();
+    assert_eq!(coords, vec![(3, "a"), (4, " ")]);
+
+    // Shifting wide char left: prev = "a中   " (中 at 1,2), next = "中b   " (中 at 0,1; b at 2)
+    let mut p_shift = Buffer::empty(area);
+    p_shift.set_string(0, 0, "a中", Style::default());
+    let mut n_shift = Buffer::empty(area);
+    n_shift.set_string(0, 0, "中b", Style::default());
+    let d3 = p_shift.diff(&n_shift);
+    let coords3: Vec<(u16, &str)> = d3.iter().map(|&(x, _, c)| (x, c.symbol())).collect();
+    // Col 0 gets "中", col 1 is skip (not emitted), col 2 is invalidated and gets "b".
+    assert_eq!(coords3, vec![(0, "中"), (2, "b")]);
+}
+
+#[test]
+fn buffer_merge_and_resize() {
+    let mut base = Buffer::with_lines(&["aaaaaa", "bbbbbb"]);
+    let mut overlay = Buffer::empty(Rect::new(2, 0, 3, 2));
+    overlay.set_string(2, 0, "XYZ", Style::new().fg(Color::Green));
+    overlay.set_string(2, 1, "123", Style::default());
+    base.merge(&overlay);
+
+    assert_eq!(base.lines(), vec!["aaXYZa", "bb123b"]);
+    assert_eq!(base.get(2, 0).fg, Color::Green);
+
+    base.resize(Rect::new(0, 0, 4, 1));
+    assert_eq!(base.area(), Rect::new(0, 0, 4, 1));
+    assert_eq!(base.lines(), vec!["    "]);
+}
+
+// ---------------------------------------------------------------------------
+// TermBackend minimal ANSI emission tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn term_backend_minimal_ansi_and_sync_update() {
+    let area = Rect::new(0, 0, 12, 2);
+    let prev = Buffer::empty(area);
+    let mut next = Buffer::empty(area);
+    let style = Style::new().fg(Color::Red).bg(Color::Blue).bold();
+    next.set_string(2, 0, "ABCD", style);
+    next.set_string(2, 1, "中E", Style::new().fg(Color::Rgb(10, 20, 30)));
+
+    let updates = prev.diff(&next);
+    let mut bytes: Vec<u8> = Vec::new();
+    {
+        let mut backend = TermBackend::with_size(&mut bytes, 12, 2);
+        backend.draw(&updates).unwrap();
+        backend.flush().unwrap();
+    }
+
+    let out = String::from_utf8(bytes).unwrap();
+    // Synchronized update framing.
+    assert!(out.starts_with(term::SYNC_UPDATE_BEGIN));
+    assert!(out.ends_with(term::SYNC_UPDATE_END));
+
+    // Only ONE cursor move for "ABCD" (1-based row 1, col 3 -> \x1b[1;3H),
+    // and ONE combined SGR (\x1b[1;31;44m) for all 4 adjacent cells!
+    assert!(out.contains("\x1b[1;3H\x1b[1;31;44mABCD"));
+    // No redundant cursor moves inside "ABCD"
+    assert!(!out.contains("\x1b[1;4H"));
+    assert!(!out.contains("\x1b[1;5H"));
+    assert!(!out.contains("\x1b[1;6H"));
+
+    // Row 2: wide char '中' advances cursor by 2 so 'E' needs NO cursor move!
+    assert!(out.contains("\x1b[2;3H"));
+    assert!(out.contains("38;2;10;20;30"));
+    assert!(out.contains("中E"));
+    assert!(!out.contains("\x1b[2;5H"));
+
+    // SGR reset emitted before SYNC_UPDATE_END
+    assert!(out.contains(term::RESET));
+}
+
+#[test]
+fn term_backend_bold_dim_sgr22_preservation() {
+    let area = Rect::new(0, 0, 4, 1);
+    let prev = Buffer::empty(area);
+    let mut next = Buffer::empty(area);
+    next.set_string(0, 0, "A", Style::new().bold().dim());
+    next.set_string(1, 0, "B", Style::new().dim());
+
+    let updates = prev.diff(&next);
+    let mut bytes: Vec<u8> = Vec::new();
+    {
+        let mut backend = TermBackend::with_size(&mut bytes, 4, 1);
+        backend.draw(&updates).unwrap();
+        backend.flush().unwrap();
+    }
+    let out = String::from_utf8(bytes).unwrap();
+    // Removing BOLD while keeping DIM must emit 22;2 so DIM stays enabled!
+    assert!(out.contains("\x1b[22;2mB"));
+}
+
+// ---------------------------------------------------------------------------
+// Widget snapshot tests via TestBackend
+// ---------------------------------------------------------------------------
+
+#[test]
+fn widget_block_border_types_and_title_alignment() {
+    let mut term = Terminal::new(TestBackend::new(12, 3)).unwrap();
+    term.draw(|f| {
+        let b = Block::bordered()
+            .border_type(BorderType::Double)
+            .title("Hi")
+            .title_alignment(Alignment::Center);
+        assert_eq!(b.inner(f.area()), Rect::new(1, 1, 10, 1));
+        f.render_widget(b, f.area());
+    })
+    .unwrap();
+
+    term.backend().assert_buffer_lines(&[
+        "╔════Hi════╗",
+        "║          ║",
+        "╚══════════╝",
+    ]);
+
+    let mut thick_term = Terminal::new(TestBackend::new(8, 3)).unwrap();
+    thick_term
+        .draw(|f| {
+            let b = Block::bordered()
+                .border_type(BorderType::Thick)
+                .title("R")
+                .title_alignment(Alignment::Right);
+            f.render_widget(b, f.area());
+        })
+        .unwrap();
+
+    thick_term.backend().assert_buffer_lines(&[
+        "┏━━━━━R┓",
+        "┃      ┃",
+        "┗━━━━━━┛",
+    ]);
+}
+
+#[test]
+fn widget_paragraph_ascii_and_cjk_wrapping_and_scroll() {
+    // ASCII wrapping with trim
+    let mut term = Terminal::new(TestBackend::new(10, 3)).unwrap();
+    term.draw(|f| {
+        let p = Paragraph::new("hello world foo").wrap(Wrap { trim: true });
+        f.render_widget(p, f.area());
+    })
+    .unwrap();
+    term.backend().assert_buffer_lines(&[
+        "hello     ",
+        "world foo ",
+        "          ",
+    ]);
+
+    // CJK soft-wrapping inside width-5 viewport (each char is width 2 -> 2 chars per line)
+    let mut cjk_term = Terminal::new(TestBackend::new(5, 3)).unwrap();
+    cjk_term
+        .draw(|f| {
+            let p = Paragraph::new("你好世界测试").wrap(Wrap { trim: true });
+            f.render_widget(p, f.area());
+        })
+        .unwrap();
+    cjk_term.backend().assert_buffer_lines(&[
+        "你好 ",
+        "世界 ",
+        "测试 ",
+    ]);
+
+    // Vertical scroll + center alignment
+    let mut scroll_term = Terminal::new(TestBackend::new(10, 2)).unwrap();
+    scroll_term
+        .draw(|f| {
+            let p = Paragraph::new("line0\nline1\nline2")
+                .scroll((1, 0))
+                .alignment(Alignment::Center);
+            f.render_widget(p, f.area());
+        })
+        .unwrap();
+    scroll_term.backend().assert_buffer_lines(&[
+        "  line1   ",
+        "  line2   ",
+    ]);
+}
+
+#[test]
+fn widget_list_with_state_and_scrolling() {
+    let mut term = Terminal::new(TestBackend::new(10, 3)).unwrap();
+    let mut state = ListState::new().with_selected(Some(3));
+
+    term.draw(|f| {
+        let list = List::new(["alpha", "beta", "gamma", "delta", "epsilon"])
+            .highlight_symbol("> ")
+            .highlight_style(Style::new().fg(Color::Yellow).bold());
+        f.render_stateful_widget(list, f.area(), &mut state);
+    })
+    .unwrap();
+
+    // Selecting index 3 in a height-3 viewport scrolls offset to 1 (showing 1, 2, 3).
+    assert_eq!(state.offset(), 1);
+    term.backend().assert_buffer_lines(&[
+        "  beta    ",
+        "  gamma   ",
+        "> delta   ",
+    ]);
+    assert_eq!(term.backend().buffer().get(0, 2).fg, Color::Yellow);
+    assert!(term.backend().buffer().get(0, 2).modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn widget_scrollbar_vertical_and_horizontal() {
+    let mut term = Terminal::new(TestBackend::new(3, 6)).unwrap();
+    let mut state = ScrollbarState::new(10).position(0).viewport_content_length(3);
+
+    term.draw(|f| {
+        let sb = Scrollbar::new(ScrollbarOrientation::VerticalRight);
+        f.render_stateful_widget(sb, f.area(), &mut state);
+    })
+    .unwrap();
+
+    term.backend().assert_buffer_lines(&[
+        "  ▲",
+        "  █",
+        "  │",
+        "  │",
+        "  │",
+        "  ▼",
+    ]);
+
+    // Move scrollbar to the end.
+    state.last();
+    term.draw(|f| {
+        let sb = Scrollbar::new(ScrollbarOrientation::VerticalRight);
+        f.render_stateful_widget(sb, f.area(), &mut state);
+    })
+    .unwrap();
+
+    term.backend().assert_buffer_lines(&[
+        "  ▲",
+        "  │",
+        "  │",
+        "  │",
+        "  █",
+        "  ▼",
+    ]);
+}
+
+#[test]
+fn widget_clear_over_cjk_popup() {
+    let mut term = Terminal::new(TestBackend::new(8, 3)).unwrap();
+    term.draw(|f| {
+        f.buffer_mut().set_string(0, 0, "你好世界", Style::default());
+        f.buffer_mut().set_string(0, 1, "你好世界", Style::default());
+        f.buffer_mut().set_string(0, 2, "你好世界", Style::default());
+        // Clear columns 1..7 on row 1 — slices right through '你' (0,1) and '界' (6,7)!
+        f.render_widget(Clear, Rect::new(1, 1, 6, 1));
+    })
+    .unwrap();
+
+    // Both straddling CJK characters on row 1 are cleanly cleared to spaces.
+    term.backend().assert_buffer_lines(&[
+        "你好世界",
+        "        ",
+        "你好世界",
+    ]);
+}
+
+// ---------------------------------------------------------------------------
+// Terminal double-buffer, cursor, clear, and autoresize tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn terminal_double_buffer_cursor_and_autoresize() {
+    let mut term = Terminal::new(TestBackend::new(10, 2)).unwrap();
+
+    // Frame 1: draw text and show cursor at (4, 1)
+    term.draw(|f| {
+        f.buffer_mut().set_string(0, 0, "Frame 1", Style::default());
+        f.set_cursor_position(4, 1);
+    })
+    .unwrap();
+    assert!(term.backend().cursor_visible());
+    assert_eq!(term.backend().cursor_position(), (4, 1));
+    term.backend().assert_buffer_lines(&[
+        "Frame 1   ",
+        "          ",
+    ]);
+
+    // Frame 2: omit cursor -> cursor automatically hidden; old text cleared!
+    term.draw(|f| {
+        f.buffer_mut().set_string(0, 1, "Frame 2", Style::default());
+    })
+    .unwrap();
+    assert!(!term.backend().cursor_visible());
+    term.backend().assert_buffer_lines(&[
+        "          ",
+        "Frame 2   ",
+    ]);
+
+    // Resize backend and verify Terminal::draw autoresizes automatically.
+    term.backend_mut().resize(6, 2);
+    let drawn_area = term
+        .draw(|f| {
+            let area = f.area();
+            f.render_widget(Paragraph::new("Small"), area);
+        })
+        .unwrap();
+    assert_eq!(drawn_area, Rect::new(0, 0, 6, 2));
+    term.backend().assert_buffer_lines(&[
+        "Small ",
+        "      ",
+    ]);
+
+    // Clear resets screen and previous buffer, then next draw repaints cleanly.
+    term.clear().unwrap();
+    term.backend().assert_buffer_lines(&[
+        "      ",
+        "      ",
+    ]);
+    term.draw(|f| {
+        f.render_widget(Paragraph::new("Again"), f.area());
+    })
+    .unwrap();
+    term.backend().assert_buffer_lines(&[
+        "Again ",
+        "      ",
+    ]);
+}
+
+#[test]
+fn layout_over_constrained_and_edge_cases() {
+    // Empty constraints returns empty vec
+    assert!(Layout::horizontal(&[]).split(Rect::new(0, 0, 20, 10)).is_empty());
+
+    // Margin larger than area yields zero rects
+    let zeroed = Layout::vertical(&[Constraint::Fill(1), Constraint::Fill(1)])
+        .margin(10)
+        .split(Rect::new(0, 0, 10, 10));
+    assert_eq!(zeroed, vec![Rect::ZERO, Rect::ZERO]);
+
+    // Over-constrained Length shrinks proportionally while preserving sum
+    let tight = Layout::horizontal(&[Constraint::Length(30), Constraint::Length(30)])
+        .split(Rect::new(0, 0, 40, 5));
+    assert_eq!(tight[0].width + tight[1].width, 40);
+    assert_eq!(tight[0].width, 20);
+    assert_eq!(tight[1].width, 20);
+
+    // Ratio with zero denominator does not panic
+    let r = Layout::horizontal(&[Constraint::Ratio(1, 0), Constraint::Fill(1)])
+        .split(Rect::new(0, 0, 20, 1));
+    assert_eq!(r[0].width, 0);
+    assert_eq!(r[1].width, 20);
+}
+
+#[test]
+fn buffer_spans_lines_styles_and_shifted_wide_overwrite() {
+    let mut buf = Buffer::empty(Rect::new(0, 0, 8, 2));
+    let line = Line::from(vec![
+        Span::styled("AB", Style::new().fg(Color::Red)),
+        Span::styled("中文", Style::new().fg(Color::Green).bold()),
+    ]);
+    let (end_x, _) = buf.set_line(0, 0, &line, 8);
+    assert_eq!(end_x, 6);
+    assert_eq!(buf.get(0, 0).fg, Color::Red);
+    assert_eq!(buf.get(2, 0).symbol(), "中");
+    assert_eq!(buf.get(2, 0).fg, Color::Green);
+    assert!(buf.get(3, 0).skip);
+
+    // Write wide '日' at x=1 (covering 1,2), overwriting 'B' and leading half of '中' (2,3)!
+    // Trailing half at x=3 must be cleared so no orphan skip cell remains.
+    buf.set_string(1, 0, "日", Style::new().fg(Color::Yellow));
+    assert_eq!(buf.get(0, 0).symbol(), "A");
+    assert_eq!(buf.get(1, 0).symbol(), "日");
+    assert!(buf.get(2, 0).skip);
+    assert_eq!(buf.get(3, 0).symbol(), " ");
+    assert!(!buf.get(3, 0).skip);
+    assert_eq!(buf.get(4, 0).symbol(), "文");
+    assert!(buf.get(5, 0).skip);
+
+    // set_style patches background without altering symbols
+    buf.set_style(Rect::new(0, 0, 4, 1), Style::new().bg(Color::Blue));
+    assert_eq!(buf.get(0, 0).bg, Color::Blue);
+    assert_eq!(buf.get(0, 0).symbol(), "A");
+    assert_eq!(buf.get(4, 0).bg, Color::Reset);
+
+    assert_eq!(buf.pos_of(buf.index_of(5, 1)), (5, 1));
+}
+
+#[test]
+fn widget_paragraph_styled_wrap_hard_wrap_and_horizontal_scroll() {
+    // Multi-span styled wrapping preserves per-span colors across line breaks
+    let mut term = Terminal::new(TestBackend::new(8, 2)).unwrap();
+    term.draw(|f| {
+        let line = Line::from(vec![
+            Span::styled("red ", Style::new().fg(Color::Red)),
+            Span::styled("blueword", Style::new().fg(Color::Blue)),
+        ]);
+        let p = Paragraph::new(line).wrap(Wrap { trim: true });
+        f.render_widget(p, f.area());
+    })
+    .unwrap();
+    term.backend().assert_buffer_lines(&[
+        "red     ",
+        "blueword",
+    ]);
+    assert_eq!(term.backend().buffer().get(0, 0).fg, Color::Red);
+    assert_eq!(term.backend().buffer().get(0, 1).fg, Color::Blue);
+
+    // Oversized unbreakable token hard-wraps on grapheme boundaries
+    let mut hard = Terminal::new(TestBackend::new(4, 3)).unwrap();
+    hard.draw(|f| {
+        let p = Paragraph::new("abcdefghij").wrap(Wrap { trim: true });
+        f.render_widget(p, f.area());
+    })
+    .unwrap();
+    hard.backend().assert_buffer_lines(&[
+        "abcd",
+        "efgh",
+        "ij  ",
+    ]);
+
+    // Horizontal scroll on unwrapped paragraph
+    let mut hscroll = Terminal::new(TestBackend::new(5, 1)).unwrap();
+    hscroll
+        .draw(|f| {
+            let p = Paragraph::new("0123456789").scroll((0, 3));
+            f.render_widget(p, f.area());
+        })
+        .unwrap();
+    hscroll.backend().assert_buffer_lines(&["34567"]);
+}
+
+#[test]
+fn widget_scrollbar_horizontal_and_block_partial_borders() {
+    let mut term = Terminal::new(TestBackend::new(8, 2)).unwrap();
+    let mut state = ScrollbarState::new(10).position(5).viewport_content_length(2);
+    term.draw(|f| {
+        let sb = Scrollbar::new(ScrollbarOrientation::HorizontalBottom);
+        f.render_stateful_widget(sb, f.area(), &mut state);
+    })
+    .unwrap();
+    term.backend().assert_buffer_lines(&[
+        "        ",
+        "◄───█──►",
+    ]);
+
+    let mut bterm = Terminal::new(TestBackend::new(6, 3)).unwrap();
+    bterm
+        .draw(|f| {
+            let b = Block::new()
+                .borders(Borders::TOP | Borders::BOTTOM)
+                .border_type(BorderType::Plain);
+            assert_eq!(b.inner(f.area()), Rect::new(0, 1, 6, 1));
+            f.render_widget(b, f.area());
+        })
+        .unwrap();
+    bterm.backend().assert_buffer_lines(&[
+        "──────",
+        "      ",
+        "──────",
+    ]);
+}
+
+#[test]
+fn term_backend_indexed_colors_modifiers_and_controls() {
+    let area = Rect::new(0, 0, 4, 1);
+    let prev = Buffer::empty(area);
+    let mut next = Buffer::empty(area);
+    next.set_string(
+        0,
+        0,
+        "X",
+        Style::new()
+            .fg(Color::Indexed(196))
+            .bg(Color::Indexed(236))
+            .italic()
+            .underlined()
+            .reversed()
+            .crossed_out(),
+    );
+    next.set_string(1, 0, "Y", Style::new().fg(Color::Indexed(196)));
+
+    let updates = prev.diff(&next);
+    let mut bytes: Vec<u8> = Vec::new();
+    {
+        let mut backend = TermBackend::with_size(&mut bytes, 4, 1);
+        backend.clear().unwrap();
+        backend.hide_cursor().unwrap();
+        backend.draw(&updates).unwrap();
+        backend.set_cursor_position(2, 0).unwrap();
+        backend.show_cursor().unwrap();
+        backend.flush().unwrap();
+    }
+
+    let out = String::from_utf8(bytes).unwrap();
+    assert!(out.contains(term::CLEAR_SCREEN));
+    assert!(out.contains(term::HIDE_CURSOR));
+    assert!(out.contains(term::SHOW_CURSOR));
+    assert!(out.contains("38;5;196"));
+    assert!(out.contains("48;5;236"));
+    assert!(out.contains("3;4;7;9"));
+    assert!(out.contains("\x1b[1;3H"));
+}
+

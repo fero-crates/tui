@@ -1,0 +1,605 @@
+//! Rendering backends: the [`Backend`] trait, minimal-ANSI [`TermBackend`],
+//! and deterministic in-memory [`TestBackend`] for snapshot testing.
+//!
+//! # Examples
+//!
+//! ```
+//! use tui::{
+//!     backend::{Backend, TermBackend},
+//!     buffer::Buffer,
+//!     layout::Rect,
+//!     style::{Color, Style},
+//! };
+//!
+//! let prev = Buffer::empty(Rect::new(0, 0, 10, 1));
+//! let mut next = Buffer::empty(Rect::new(0, 0, 10, 1));
+//! next.set_string(0, 0, "Hello", Style::new().fg(Color::Green));
+//!
+//! let updates = prev.diff(&next);
+//! let mut out: Vec<u8> = Vec::new();
+//! let mut backend = TermBackend::with_size(&mut out, 10, 1);
+//! backend.draw(&updates).unwrap();
+//! backend.flush().unwrap();
+//!
+//! let text = String::from_utf8(out).unwrap();
+//! assert!(text.starts_with(term::SYNC_UPDATE_BEGIN));
+//! assert!(text.ends_with(term::SYNC_UPDATE_END));
+//! assert!(text.contains("Hello"));
+//! ```
+
+use std::io;
+
+use unicode::width::str_width;
+
+use crate::{
+    buffer::{Buffer, Cell},
+    layout::Rect,
+    style::{Color, Modifier},
+};
+
+/// Abstraction over a cell-grid rendering target (ANSI terminal, in-memory test
+/// buffer, or custom frontend).
+pub trait Backend {
+    /// Applies a sequence of changed `(x, y, &Cell)` updates to the backend.
+    fn draw(&mut self, content: &[(u16, u16, &Cell)]) -> io::Result<()>;
+
+    /// Hides the cursor.
+    fn hide_cursor(&mut self) -> io::Result<()>;
+
+    /// Shows the cursor.
+    fn show_cursor(&mut self) -> io::Result<()>;
+
+    /// Moves the cursor to `0`-based `(x, y)`.
+    fn set_cursor_position(&mut self, x: u16, y: u16) -> io::Result<()>;
+
+    /// Clears the entire screen.
+    fn clear(&mut self) -> io::Result<()>;
+
+    /// Returns the current drawable area of the backend.
+    fn size(&self) -> io::Result<Rect>;
+
+    /// Flushes any buffered output to the underlying target.
+    fn flush(&mut self) -> io::Result<()>;
+}
+
+/// ANSI terminal backend wrapping any `std::io::Write` sink.
+///
+/// Minimizes emitted bytes by skipping redundant cursor moves for adjacent
+/// cells, skipping redundant SGR style/color transitions, combining attribute
+/// changes into single SGR sequences, and wrapping each non-empty frame flush
+/// in `term::SYNC_UPDATE_BEGIN` / `term::SYNC_UPDATE_END` to eliminate
+/// flicker.
+pub struct TermBackend<W: io::Write> {
+    writer: W,
+    buf: Vec<u8>,
+    size_override: Option<Rect>,
+    sync_update: bool,
+}
+
+impl<W: io::Write> TermBackend<W> {
+    /// Creates a new [`TermBackend`] writing ANSI sequences to `writer`.
+    ///
+    /// Terminal size is queried via `term::size` unless overridden with
+    /// [`TermBackend::with_size`] or [`TermBackend::set_size`].
+    pub fn new(writer: W) -> TermBackend<W> {
+        TermBackend {
+            writer,
+            buf: Vec::with_capacity(4096),
+            size_override: None,
+            sync_update: true,
+        }
+    }
+
+    /// Creates a [`TermBackend`] with an explicit fixed `(width, height)` size.
+    ///
+    /// Useful for headless output capture, tests, and benchmarks.
+    pub fn with_size(writer: W, width: u16, height: u16) -> TermBackend<W> {
+        TermBackend {
+            writer,
+            buf: Vec::with_capacity(4096),
+            size_override: Some(Rect::new(0, 0, width, height)),
+            sync_update: true,
+        }
+    }
+
+    /// Enables or disables synchronized output framing (`DECSET 2026`).
+    /// Enabled by default.
+    pub fn with_sync_update(mut self, enabled: bool) -> TermBackend<W> {
+        self.sync_update = enabled;
+        self
+    }
+
+    /// Overrides the reported terminal dimensions.
+    pub fn set_size(&mut self, width: u16, height: u16) {
+        self.size_override = Some(Rect::new(0, 0, width, height));
+    }
+
+    /// Returns a shared reference to the underlying writer.
+    pub fn writer(&self) -> &W {
+        &self.writer
+    }
+
+    /// Returns a mutable reference to the underlying writer.
+    pub fn writer_mut(&mut self) -> &mut W {
+        &mut self.writer
+    }
+
+    /// Consumes the backend and returns the underlying writer.
+    pub fn into_inner(self) -> W {
+        self.writer
+    }
+}
+
+impl<W: io::Write> Backend for TermBackend<W> {
+    fn draw(&mut self, content: &[(u16, u16, &Cell)]) -> io::Result<()> {
+        if content.is_empty() {
+            return Ok(());
+        }
+
+        let mut fg = Color::Reset;
+        let mut bg = Color::Reset;
+        let mut modifier = Modifier::EMPTY;
+        let mut last_pos: Option<(u16, u16)> = None;
+
+        for &(x, y, cell) in content {
+            if cell.skip {
+                continue;
+            }
+
+            // Skip redundant cursor moves when the cursor is already at (x, y).
+            if last_pos != Some((x, y)) {
+                push_move_to(&mut self.buf, x, y);
+            }
+
+            // Emit a single combined SGR sequence only if style changed.
+            let mod_changed = cell.modifier != modifier;
+            let fg_changed = cell.fg != fg;
+            let bg_changed = cell.bg != bg;
+
+            if mod_changed || fg_changed || bg_changed {
+                self.buf.extend_from_slice(b"\x1b[");
+                let mut first = true;
+
+                if mod_changed {
+                    push_modifier_diff(&mut self.buf, modifier, cell.modifier, &mut first);
+                    modifier = cell.modifier;
+                }
+                if fg_changed {
+                    push_fg_color(&mut self.buf, cell.fg, &mut first);
+                    fg = cell.fg;
+                }
+                if bg_changed {
+                    push_bg_color(&mut self.buf, cell.bg, &mut first);
+                    bg = cell.bg;
+                }
+
+                self.buf.push(b'm');
+            }
+
+            self.buf.extend_from_slice(cell.symbol.as_bytes());
+
+            let sym_width = cell_display_width(&cell.symbol);
+            last_pos = Some((x.saturating_add(sym_width), y));
+        }
+
+        // Leave terminal SGR state clean after the frame.
+        if fg != Color::Reset || bg != Color::Reset || !modifier.is_empty() {
+            self.buf.extend_from_slice(term::RESET.as_bytes());
+        }
+
+        Ok(())
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        self.buf.extend_from_slice(term::HIDE_CURSOR.as_bytes());
+        Ok(())
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        self.buf.extend_from_slice(term::SHOW_CURSOR.as_bytes());
+        Ok(())
+    }
+
+    fn set_cursor_position(&mut self, x: u16, y: u16) -> io::Result<()> {
+        push_move_to(&mut self.buf, x, y);
+        Ok(())
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.buf.extend_from_slice(term::RESET.as_bytes());
+        self.buf.extend_from_slice(term::CLEAR_SCREEN.as_bytes());
+        Ok(())
+    }
+
+    fn size(&self) -> io::Result<Rect> {
+        if let Some(area) = self.size_override {
+            return Ok(area);
+        }
+        match term::size() {
+            Some((cols, rows)) => Ok(Rect::new(0, 0, cols, rows)),
+            None => Err(io::Error::new(
+                io::ErrorKind::Other,
+                "failed to query terminal size",
+            )),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.buf.is_empty() {
+            if self.sync_update {
+                self.writer.write_all(term::SYNC_UPDATE_BEGIN.as_bytes())?;
+            }
+            self.writer.write_all(&self.buf)?;
+            if self.sync_update {
+                self.writer.write_all(term::SYNC_UPDATE_END.as_bytes())?;
+            }
+            self.buf.clear();
+        }
+        self.writer.flush()
+    }
+}
+
+#[inline]
+fn cell_display_width(symbol: &str) -> u16 {
+    let bytes = symbol.as_bytes();
+    if bytes.len() == 1 && bytes[0] >= 0x20 && bytes[0] < 0x7F {
+        return 1;
+    }
+    str_width(symbol).max(1).min(u16::MAX as usize) as u16
+}
+
+#[inline]
+fn push_u16(buf: &mut Vec<u8>, mut n: u16) {
+    if n < 10 {
+        buf.push(b'0' + (n as u8));
+        return;
+    }
+    let mut digits = [0u8; 5];
+    let mut len = 0;
+    while n > 0 {
+        digits[len] = b'0' + ((n % 10) as u8);
+        n /= 10;
+        len += 1;
+    }
+    while len > 0 {
+        len -= 1;
+        buf.push(digits[len]);
+    }
+}
+
+#[inline]
+fn push_u8(buf: &mut Vec<u8>, n: u8) {
+    push_u16(buf, n as u16);
+}
+
+#[inline]
+fn push_move_to(buf: &mut Vec<u8>, x: u16, y: u16) {
+    buf.extend_from_slice(b"\x1b[");
+    push_u16(buf, y.saturating_add(1));
+    buf.push(b';');
+    push_u16(buf, x.saturating_add(1));
+    buf.push(b'H');
+}
+
+#[inline]
+fn push_sep(buf: &mut Vec<u8>, first: &mut bool) {
+    if *first {
+        *first = false;
+    } else {
+        buf.push(b';');
+    }
+}
+
+#[inline]
+fn push_code(buf: &mut Vec<u8>, code: &[u8], first: &mut bool) {
+    push_sep(buf, first);
+    buf.extend_from_slice(code);
+}
+
+fn push_modifier_diff(buf: &mut Vec<u8>, from: Modifier, to: Modifier, first: &mut bool) {
+    let removed = from - to;
+    let mut added = to - from;
+
+    // SGR 22 disables both BOLD and DIM simultaneously, so if one is removed
+    // while the other remains active in `to`, re-emit the surviving attribute.
+    if removed.intersects(Modifier::BOLD | Modifier::DIM) {
+        push_code(buf, b"22", first);
+        if to.contains(Modifier::BOLD) {
+            added.insert(Modifier::BOLD);
+        }
+        if to.contains(Modifier::DIM) {
+            added.insert(Modifier::DIM);
+        }
+    }
+    if removed.contains(Modifier::ITALIC) {
+        push_code(buf, b"23", first);
+    }
+    if removed.contains(Modifier::UNDERLINED) {
+        push_code(buf, b"24", first);
+    }
+    if removed.intersects(Modifier::SLOW_BLINK | Modifier::RAPID_BLINK) {
+        push_code(buf, b"25", first);
+        if to.contains(Modifier::SLOW_BLINK) {
+            added.insert(Modifier::SLOW_BLINK);
+        }
+        if to.contains(Modifier::RAPID_BLINK) {
+            added.insert(Modifier::RAPID_BLINK);
+        }
+    }
+    if removed.contains(Modifier::REVERSED) {
+        push_code(buf, b"27", first);
+    }
+    if removed.contains(Modifier::HIDDEN) {
+        push_code(buf, b"28", first);
+    }
+    if removed.contains(Modifier::CROSSED_OUT) {
+        push_code(buf, b"29", first);
+    }
+
+    if added.contains(Modifier::BOLD) {
+        push_code(buf, b"1", first);
+    }
+    if added.contains(Modifier::DIM) {
+        push_code(buf, b"2", first);
+    }
+    if added.contains(Modifier::ITALIC) {
+        push_code(buf, b"3", first);
+    }
+    if added.contains(Modifier::UNDERLINED) {
+        push_code(buf, b"4", first);
+    }
+    if added.contains(Modifier::SLOW_BLINK) {
+        push_code(buf, b"5", first);
+    }
+    if added.contains(Modifier::RAPID_BLINK) {
+        push_code(buf, b"6", first);
+    }
+    if added.contains(Modifier::REVERSED) {
+        push_code(buf, b"7", first);
+    }
+    if added.contains(Modifier::HIDDEN) {
+        push_code(buf, b"8", first);
+    }
+    if added.contains(Modifier::CROSSED_OUT) {
+        push_code(buf, b"9", first);
+    }
+}
+
+fn push_fg_color(buf: &mut Vec<u8>, color: Color, first: &mut bool) {
+    match color {
+        Color::Reset => push_code(buf, b"39", first),
+        Color::Black => push_code(buf, b"30", first),
+        Color::Red => push_code(buf, b"31", first),
+        Color::Green => push_code(buf, b"32", first),
+        Color::Yellow => push_code(buf, b"33", first),
+        Color::Blue => push_code(buf, b"34", first),
+        Color::Magenta => push_code(buf, b"35", first),
+        Color::Cyan => push_code(buf, b"36", first),
+        Color::Gray => push_code(buf, b"37", first),
+        Color::DarkGray => push_code(buf, b"90", first),
+        Color::LightRed => push_code(buf, b"91", first),
+        Color::LightGreen => push_code(buf, b"92", first),
+        Color::LightYellow => push_code(buf, b"93", first),
+        Color::LightBlue => push_code(buf, b"94", first),
+        Color::LightMagenta => push_code(buf, b"95", first),
+        Color::LightCyan => push_code(buf, b"96", first),
+        Color::White => push_code(buf, b"97", first),
+        Color::Indexed(n) => {
+            push_sep(buf, first);
+            buf.extend_from_slice(b"38;5;");
+            push_u8(buf, n);
+        }
+        Color::Rgb(r, g, b) => {
+            push_sep(buf, first);
+            buf.extend_from_slice(b"38;2;");
+            push_u8(buf, r);
+            buf.push(b';');
+            push_u8(buf, g);
+            buf.push(b';');
+            push_u8(buf, b);
+        }
+    }
+}
+
+fn push_bg_color(buf: &mut Vec<u8>, color: Color, first: &mut bool) {
+    match color {
+        Color::Reset => push_code(buf, b"49", first),
+        Color::Black => push_code(buf, b"40", first),
+        Color::Red => push_code(buf, b"41", first),
+        Color::Green => push_code(buf, b"42", first),
+        Color::Yellow => push_code(buf, b"43", first),
+        Color::Blue => push_code(buf, b"44", first),
+        Color::Magenta => push_code(buf, b"45", first),
+        Color::Cyan => push_code(buf, b"46", first),
+        Color::Gray => push_code(buf, b"47", first),
+        Color::DarkGray => push_code(buf, b"100", first),
+        Color::LightRed => push_code(buf, b"101", first),
+        Color::LightGreen => push_code(buf, b"102", first),
+        Color::LightYellow => push_code(buf, b"103", first),
+        Color::LightBlue => push_code(buf, b"104", first),
+        Color::LightMagenta => push_code(buf, b"105", first),
+        Color::LightCyan => push_code(buf, b"106", first),
+        Color::White => push_code(buf, b"107", first),
+        Color::Indexed(n) => {
+            push_sep(buf, first);
+            buf.extend_from_slice(b"48;5;");
+            push_u8(buf, n);
+        }
+        Color::Rgb(r, g, b) => {
+            push_sep(buf, first);
+            buf.extend_from_slice(b"48;2;");
+            push_u8(buf, r);
+            buf.push(b';');
+            push_u8(buf, g);
+            buf.push(b';');
+            push_u8(buf, b);
+        }
+    }
+}
+
+/// Deterministic in-memory [`Backend`] backed by a [`Buffer`], designed for
+/// unit and snapshot testing of widgets and full TUI applications.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestBackend {
+    buffer: Buffer,
+    cursor_visible: bool,
+    cursor_position: (u16, u16),
+}
+
+impl TestBackend {
+    /// Creates a new [`TestBackend`] of dimensions `width` by `height`.
+    pub fn new(width: u16, height: u16) -> TestBackend {
+        TestBackend {
+            buffer: Buffer::empty(Rect::new(0, 0, width, height)),
+            cursor_visible: false,
+            cursor_position: (0, 0),
+        }
+    }
+
+    /// Returns a reference to the rendered [`Buffer`].
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
+    /// Returns the last cursor position set on this backend.
+    pub fn cursor_position(&self) -> (u16, u16) {
+        self.cursor_position
+    }
+
+    /// Returns whether the cursor is currently visible.
+    pub fn cursor_visible(&self) -> bool {
+        self.cursor_visible
+    }
+
+    /// Resizes the test backend to `(width, height)` and clears its buffer.
+    pub fn resize(&mut self, width: u16, height: u16) {
+        self.buffer.resize(Rect::new(0, 0, width, height));
+    }
+
+    /// Asserts that the rendered buffer matches `expected` in area, symbols,
+    /// colors, modifiers, and skip flags.
+    pub fn assert_buffer(&self, expected: &Buffer) {
+        if self.buffer == *expected {
+            return;
+        }
+        panic!(
+            "buffer mismatch!\nexpected area: {:?}\nactual area:   {:?}\nexpected lines:\n{}\nactual lines:\n{}",
+            expected.area(),
+            self.buffer.area(),
+            format_lines(&expected.lines()),
+            format_lines(&self.buffer.lines()),
+        );
+    }
+
+    /// Asserts that the rendered text lines match `expected` (comparing cell
+    /// symbols and wide-character layout while ignoring styles).
+    pub fn assert_buffer_lines(&self, expected: &[&str]) {
+        let expected_buf = Buffer::with_lines(expected);
+        let actual_area = self.buffer.area();
+        let expected_area = expected_buf.area();
+        if actual_area != expected_area {
+            panic!(
+                "buffer size mismatch!\nexpected: {}x{}\nactual:   {}x{}\nexpected lines:\n{}\nactual lines:\n{}",
+                expected_area.width,
+                expected_area.height,
+                actual_area.width,
+                actual_area.height,
+                format_lines(&expected_buf.lines()),
+                format_lines(&self.buffer.lines()),
+            );
+        }
+
+        for y in 0..actual_area.height {
+            for x in 0..actual_area.width {
+                let actual_cell = self.buffer.get(x, y);
+                let expected_cell = expected_buf.get(x, y);
+                if actual_cell.symbol != expected_cell.symbol
+                    || actual_cell.skip != expected_cell.skip
+                {
+                    panic!(
+                        "buffer text mismatch at ({}, {})!\nexpected cell: {:?} (skip={})\nactual cell:   {:?} (skip={})\nexpected lines:\n{}\nactual lines:\n{}",
+                        x,
+                        y,
+                        expected_cell.symbol,
+                        expected_cell.skip,
+                        actual_cell.symbol,
+                        actual_cell.skip,
+                        format_lines(&expected_buf.lines()),
+                        format_lines(&self.buffer.lines()),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn format_lines(lines: &[String]) -> String {
+    let mut out = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        let _ = std::fmt::write(&mut out, format_args!("{:2}: |{}|\n", i, line));
+    }
+    out
+}
+
+impl Backend for TestBackend {
+    fn draw(&mut self, content: &[(u16, u16, &Cell)]) -> io::Result<()> {
+        let area = self.buffer.area();
+        for &(x, y, cell) in content {
+            if !area.contains(x, y) || cell.skip {
+                continue;
+            }
+            // If overwriting the trailing half of a wide char, clear its lead
+            // cell.
+            if self.buffer.get(x, y).skip && x > area.left() {
+                let prev = self.buffer.get_mut(x - 1, y);
+                prev.set_symbol(" ");
+                prev.skip = false;
+            }
+
+            *self.buffer.get_mut(x, y) = cell.clone();
+            self.buffer.get_mut(x, y).skip = false;
+
+            let w = cell_display_width(&cell.symbol);
+            for offset in 1..w {
+                let tx = x.saturating_add(offset);
+                if tx < area.right() {
+                    let trail = self.buffer.get_mut(tx, y);
+                    trail.set_symbol(" ");
+                    trail.fg = cell.fg;
+                    trail.bg = cell.bg;
+                    trail.modifier = cell.modifier;
+                    trail.skip = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        self.cursor_visible = false;
+        Ok(())
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        self.cursor_visible = true;
+        Ok(())
+    }
+
+    fn set_cursor_position(&mut self, x: u16, y: u16) -> io::Result<()> {
+        self.cursor_position = (x, y);
+        Ok(())
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.buffer.reset();
+        Ok(())
+    }
+
+    fn size(&self) -> io::Result<Rect> {
+        Ok(self.buffer.area())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

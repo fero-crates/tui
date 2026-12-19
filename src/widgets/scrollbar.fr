@@ -1,0 +1,297 @@
+//! Vertical and horizontal [`Scrollbar`] widget with [`ScrollbarState`].
+
+use crate::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
+
+/// Edge and axis along which a [`Scrollbar`] is rendered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollbarOrientation {
+    /// Vertical scrollbar along the right edge of the area.
+    VerticalRight,
+    /// Vertical scrollbar along the left edge of the area.
+    VerticalLeft,
+    /// Horizontal scrollbar along the bottom edge of the area.
+    HorizontalBottom,
+    /// Horizontal scrollbar along the top edge of the area.
+    HorizontalTop,
+}
+
+impl Default for ScrollbarOrientation {
+    fn default() -> ScrollbarOrientation {
+        ScrollbarOrientation::VerticalRight
+    }
+}
+
+impl ScrollbarOrientation {
+    /// Returns `true` for vertical orientations.
+    pub const fn is_vertical(self) -> bool {
+        matches!(
+            self,
+            ScrollbarOrientation::VerticalRight | ScrollbarOrientation::VerticalLeft
+        )
+    }
+}
+
+/// Persistent scroll position and content metrics for [`Scrollbar`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollbarState {
+    content_length: usize,
+    position: usize,
+    viewport_content_length: usize,
+}
+
+impl ScrollbarState {
+    /// Creates a new [`ScrollbarState`] for a scrollable document of length
+    /// `content_length`.
+    pub const fn new(content_length: usize) -> ScrollbarState {
+        ScrollbarState {
+            content_length,
+            position: 0,
+            viewport_content_length: 0,
+        }
+    }
+
+    /// Sets the total scrollable content length.
+    pub const fn content_length(mut self, content_length: usize) -> ScrollbarState {
+        self.content_length = content_length;
+        self
+    }
+
+    /// Sets the current scroll position (`0..content_length`).
+    pub const fn position(mut self, position: usize) -> ScrollbarState {
+        self.position = position;
+        self
+    }
+
+    /// Sets the visible viewport length in content units (used to scale thumb
+    /// size). When `0`, the track length itself is used.
+    pub const fn viewport_content_length(mut self, len: usize) -> ScrollbarState {
+        self.viewport_content_length = len;
+        self
+    }
+
+    /// Moves the scroll position back by one unit.
+    pub fn prev(&mut self) {
+        self.position = self.position.saturating_sub(1);
+    }
+
+    /// Advances the scroll position forward by one unit, clamped to
+    /// `content_length.saturating_sub(1)`.
+    pub fn next(&mut self) {
+        let max_pos = self.content_length.saturating_sub(1);
+        self.position = self.position.saturating_add(1).min(max_pos);
+    }
+
+    /// Jumps to the start (`0`).
+    pub fn first(&mut self) {
+        self.position = 0;
+    }
+
+    /// Jumps to the end (`content_length.saturating_sub(1)`).
+    pub fn last(&mut self) {
+        self.position = self.content_length.saturating_sub(1);
+    }
+}
+
+/// A configurable vertical or horizontal scrollbar widget.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scrollbar {
+    orientation: ScrollbarOrientation,
+    thumb_symbol: String,
+    thumb_style: Style,
+    track_symbol: Option<String>,
+    track_style: Style,
+    begin_symbol: Option<String>,
+    begin_style: Style,
+    end_symbol: Option<String>,
+    end_style: Style,
+}
+
+impl Default for Scrollbar {
+    fn default() -> Scrollbar {
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+    }
+}
+
+impl Scrollbar {
+    /// Creates a [`Scrollbar`] with default glyphs for `orientation`.
+    pub fn new(orientation: ScrollbarOrientation) -> Scrollbar {
+        let (track, begin, end) = if orientation.is_vertical() {
+            ("│", "▲", "▼")
+        } else {
+            ("─", "◄", "►")
+        };
+        Scrollbar {
+            orientation,
+            thumb_symbol: String::from("█"),
+            thumb_style: Style::default(),
+            track_symbol: Some(String::from(track)),
+            track_style: Style::default(),
+            begin_symbol: Some(String::from(begin)),
+            begin_style: Style::default(),
+            end_symbol: Some(String::from(end)),
+            end_style: Style::default(),
+        }
+    }
+
+    /// Changes the orientation of the scrollbar.
+    pub fn orientation(mut self, orientation: ScrollbarOrientation) -> Scrollbar {
+        self.orientation = orientation;
+        self
+    }
+
+    /// Sets the glyph used for the thumb.
+    pub fn thumb_symbol<T: Into<String>>(mut self, symbol: T) -> Scrollbar {
+        self.thumb_symbol = symbol.into();
+        self
+    }
+
+    /// Sets the style for the thumb.
+    pub fn thumb_style(mut self, style: Style) -> Scrollbar {
+        self.thumb_style = style;
+        self
+    }
+
+    /// Sets or disables the track background glyph.
+    pub fn track_symbol(mut self, symbol: Option<&str>) -> Scrollbar {
+        self.track_symbol = symbol.map(String::from);
+        self
+    }
+
+    /// Sets the style for the track.
+    pub fn track_style(mut self, style: Style) -> Scrollbar {
+        self.track_style = style;
+        self
+    }
+
+    /// Sets or disables the start arrow glyph.
+    pub fn begin_symbol(mut self, symbol: Option<&str>) -> Scrollbar {
+        self.begin_symbol = symbol.map(String::from);
+        self
+    }
+
+    /// Sets the style for the start arrow.
+    pub fn begin_style(mut self, style: Style) -> Scrollbar {
+        self.begin_style = style;
+        self
+    }
+
+    /// Sets or disables the end arrow glyph.
+    pub fn end_symbol(mut self, symbol: Option<&str>) -> Scrollbar {
+        self.end_symbol = symbol.map(String::from);
+        self
+    }
+
+    /// Sets the style for the end arrow.
+    pub fn end_style(mut self, style: Style) -> Scrollbar {
+        self.end_style = style;
+        self
+    }
+
+    /// Applies `style` to thumb, track, begin, and end elements uniformly.
+    pub fn style(mut self, style: Style) -> Scrollbar {
+        self.thumb_style = style;
+        self.track_style = style;
+        self.begin_style = style;
+        self.end_style = style;
+        self
+    }
+}
+
+impl StatefulWidget for Scrollbar {
+    type State = ScrollbarState;
+
+    fn render(self, area: Rect, buf: &mut Buffer, state: &mut ScrollbarState) {
+        let area = area.intersection(buf.area());
+        if area.is_empty() || state.content_length == 0 {
+            return;
+        }
+
+        let is_vertical = self.orientation.is_vertical();
+        let axis_len = if is_vertical {
+            area.height as usize
+        } else {
+            area.width as usize
+        };
+
+        let has_begin = self.begin_symbol.is_some() && axis_len >= 2;
+        let has_end = self.end_symbol.is_some() && axis_len >= if has_begin { 3 } else { 2 };
+
+        let track_start = if has_begin { 1usize } else { 0usize };
+        let track_end = axis_len - if has_end { 1usize } else { 0usize };
+        let track_len = track_end.saturating_sub(track_start);
+
+        if track_len == 0 {
+            return;
+        }
+
+        let viewport = if state.viewport_content_length > 0 {
+            state.viewport_content_length
+        } else {
+            track_len
+        };
+
+        let thumb_len = if state.content_length <= viewport {
+            track_len
+        } else {
+            ((track_len * viewport) / state.content_length)
+                .max(1)
+                .min(track_len)
+        };
+
+        let max_scroll = state.content_length.saturating_sub(1);
+        let pos = state.position.min(max_scroll);
+        let max_thumb_offset = track_len.saturating_sub(thumb_len);
+        let thumb_offset = if max_scroll == 0 || max_thumb_offset == 0 {
+            0
+        } else {
+            // Rounded proportional mapping so `pos == max_scroll` reaches the
+            // bottom/right end.
+            (pos * max_thumb_offset + max_scroll / 2) / max_scroll
+        };
+
+        let thumb_start = track_start + thumb_offset;
+        let thumb_end = thumb_start + thumb_len;
+
+        let fixed_coord = match self.orientation {
+            ScrollbarOrientation::VerticalRight => area.right() - 1,
+            ScrollbarOrientation::VerticalLeft => area.left(),
+            ScrollbarOrientation::HorizontalBottom => area.bottom() - 1,
+            ScrollbarOrientation::HorizontalTop => area.top(),
+        };
+        let axis_origin = if is_vertical { area.top() } else { area.left() };
+
+        for i in 0..axis_len {
+            let (x, y) = if is_vertical {
+                (fixed_coord, axis_origin + i as u16)
+            } else {
+                (axis_origin + i as u16, fixed_coord)
+            };
+
+            if has_begin && i == 0 {
+                if let Some(sym) = self.begin_symbol.as_deref() {
+                    let cell = buf.get_mut(x, y);
+                    cell.set_symbol(sym);
+                    cell.skip = false;
+                    cell.set_style(self.begin_style);
+                }
+            } else if has_end && i == axis_len - 1 {
+                if let Some(sym) = self.end_symbol.as_deref() {
+                    let cell = buf.get_mut(x, y);
+                    cell.set_symbol(sym);
+                    cell.skip = false;
+                    cell.set_style(self.end_style);
+                }
+            } else if i >= thumb_start && i < thumb_end {
+                let cell = buf.get_mut(x, y);
+                cell.set_symbol(&self.thumb_symbol);
+                cell.skip = false;
+                cell.set_style(self.thumb_style);
+            } else if let Some(sym) = self.track_symbol.as_deref() {
+                let cell = buf.get_mut(x, y);
+                cell.set_symbol(sym);
+                cell.skip = false;
+                cell.set_style(self.track_style);
+            }
+        }
+    }
+}

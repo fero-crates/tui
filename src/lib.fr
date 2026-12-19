@@ -1,0 +1,88 @@
+//! A fast, cell-grid terminal UI framework for Fero aligned with Rust's
+//! `ratatui`.
+//!
+//! `tui` separates layout and widget rendering into a frontend-agnostic
+//! [`buffer::Buffer`] cell grid so terminal frontends
+//! ([`backend::TermBackend`]), deterministic snapshot test harnesses
+//! ([`backend::TestBackend`]), and GPU/window frontends can share the exact
+//! same rendering pipeline and assertions.
+//!
+//! # Architecture
+//!
+//! - [`layout`]: [`layout::Rect`], [`layout::Margin`], [`layout::Direction`],
+//!   [`layout::Constraint`], and [`layout::Layout`] constraint solver.
+//! - [`style`]: [`style::Color`], [`style::Modifier`], and composable
+//!   [`style::Style`] patches.
+//! - [`text`]: Unicode-width-aware [`text::Span`], [`text::Line`], and
+//!   [`text::Text`].
+//! - [`buffer`]: Grapheme- and wide-character-aware [`buffer::Cell`] grid
+//!   ([`buffer::Buffer`]) with minimal frame [`buffer::Buffer::diff`].
+//! - [`backend`]: [`backend::Backend`] trait, minimal-ANSI
+//!   [`backend::TermBackend`] with synchronized output framing, and in-memory
+//!   [`backend::TestBackend`].
+//! - [`terminal`]: Double-buffered [`terminal::Terminal`] driver and
+//!   [`terminal::Frame`] view.
+//! - [`widgets`]: [`widgets::Widget`] and [`widgets::StatefulWidget`] traits
+//!   plus [`widgets::Block`], [`widgets::Paragraph`], [`widgets::List`],
+//!   [`widgets::Scrollbar`], and [`widgets::Clear`].
+//!
+//! # Quick Start
+//!
+//! ```
+//! use tui::{
+//!     backend::TestBackend,
+//!     layout::{Constraint, Layout},
+//!     style::{Color, Style},
+//!     terminal::Terminal,
+//!     widgets::{Block, BorderType, Paragraph},
+//! };
+//!
+//! let mut terminal = Terminal::new(TestBackend::new(16, 4)).unwrap();
+//! terminal
+//!     .draw(|frame| {
+//!         let chunks =
+//!             Layout::vertical(&[Constraint::Length(3), Constraint::Fill(1)]).split(frame.area());
+//!         let header = Paragraph::new("Hello, TUI!")
+//!             .style(Style::new().fg(Color::Cyan).bold())
+//!             .block(
+//!                 Block::bordered()
+//!                     .border_type(BorderType::Rounded)
+//!                     .title("App"),
+//!             );
+//!         frame.render_widget(header, chunks[0]);
+//!     })
+//!     .unwrap();
+//!
+//! terminal.backend().assert_buffer_lines(&[
+//!     "╭App───────────╮",
+//!     "│Hello, TUI!   │",
+//!     "╰──────────────╯",
+//!     "                ",
+//! ]);
+//! ```
+
+pub mod backend;
+pub mod buffer;
+pub mod layout;
+pub mod style;
+pub mod terminal;
+pub mod text;
+pub mod widgets;
+
+pub use terminal::{Frame, Terminal};
+
+/// Commonly used types re-exported for convenient glob imports.
+pub mod prelude {
+    pub use crate::{
+        backend::{Backend, TermBackend, TestBackend},
+        buffer::{Buffer, Cell},
+        layout::{Alignment, Constraint, Direction, Layout, Margin, Rect},
+        style::{Color, Modifier, Style},
+        terminal::{Frame, Terminal},
+        text::{Line, Span, Text},
+        widgets::{
+            Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
+            ScrollbarOrientation, ScrollbarState, StatefulWidget, Widget, Wrap,
+        },
+    };
+}
