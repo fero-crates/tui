@@ -1,6 +1,6 @@
 [package]
 name = "tui"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cell-grid terminal UI framework with layout solver, Unicode-aware double-buffered rendering, and core widgets"
 license = "MIT"
 repository = "https://github.com/fero-crates/tui"

@@ -605,8 +605,7 @@ impl Buffer {
                 let prev_cell = self.try_index_of(x, y).map(|i| &self.content[i]);
                 let prev_is_wide = self
                     .try_index_of(x.saturating_add(1), y)
-                    .map(|i| self.content[i].skip)
-                    .unwrap_or(false);
+                    .map_or(false, |i| self.content[i].skip);
 
                 if next_cell.skip {
                     if prev_is_wide {
@@ -615,10 +614,7 @@ impl Buffer {
                     continue;
                 }
 
-                let changed = match prev_cell {
-                    Some(prev) => next_cell != prev,
-                    None => true,
-                };
+                let changed = prev_cell.map_or(true, |prev| next_cell != prev);
 
                 if changed || invalidated > 0 {
                     updates.push((x, y, next_cell));

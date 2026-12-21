@@ -54,9 +54,17 @@ fn bench_buffer_diff_200x60_incremental(b: &mut Bencher) {
     }
     let mut next = prev.clone();
     // Simulate a 3-row edit (~5% of screen changed).
-    let accent = Style::new().fg(Color::Yellow).bg(Color::Rgb(40, 44, 52)).bold();
+    let accent = Style::new()
+        .fg(Color::Yellow)
+        .bg(Color::Rgb(40, 44, 52))
+        .bold();
     for y in 28..31 {
-        next.set_string(10, y, "edited line with highlighted tokens and cursor updates!", accent);
+        next.set_string(
+            10,
+            y,
+            "edited line with highlighted tokens and cursor updates!",
+            accent,
+        );
     }
     b.set_bytes((WIDTH as u64) * (HEIGHT as u64));
 
@@ -72,7 +80,10 @@ fn bench_term_backend_emit_200x60_full(b: &mut Bencher) {
     let prev = Buffer::empty(area);
     let mut next = Buffer::empty(area);
     let normal = Style::new().fg(Color::Gray).bg(Color::Rgb(24, 24, 37));
-    let keyword = Style::new().fg(Color::Magenta).bg(Color::Rgb(24, 24, 37)).bold();
+    let keyword = Style::new()
+        .fg(Color::Magenta)
+        .bg(Color::Rgb(24, 24, 37))
+        .bold();
     for y in 0..HEIGHT {
         next.set_string(0, y, SAMPLE_LINE, normal);
         next.set_string(9, y, "fn", keyword);
@@ -108,7 +119,12 @@ fn bench_full_frame_pipeline_200x60(b: &mut Bencher) {
         for y in 0..(HEIGHT - 1) {
             curr.set_string(0, y, black_box(SAMPLE_LINE), normal);
         }
-        curr.set_string(0, HEIGHT - 1, " NORMAL | src/buffer.fr | UTF-8 | Ln 1042, Col 18 ", status);
+        curr.set_string(
+            0,
+            HEIGHT - 1,
+            " NORMAL | src/buffer.fr | UTF-8 | Ln 1042, Col 18 ",
+            status,
+        );
         let diff = prev.diff(&curr);
         out.clear();
         let mut backend = TermBackend::with_size(&mut out, WIDTH, HEIGHT);

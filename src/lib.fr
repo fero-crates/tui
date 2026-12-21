@@ -11,20 +11,16 @@
 //!
 //! - [`layout`]: [`layout::Rect`], [`layout::Margin`], [`layout::Direction`],
 //!   [`layout::Constraint`], and [`layout::Layout`] constraint solver.
-//! - [`style`]: [`style::Color`], [`style::Modifier`], and composable
-//!   [`style::Style`] patches.
-//! - [`text`]: Unicode-width-aware [`text::Span`], [`text::Line`], and
-//!   [`text::Text`].
-//! - [`buffer`]: Grapheme- and wide-character-aware [`buffer::Cell`] grid
-//!   ([`buffer::Buffer`]) with minimal frame [`buffer::Buffer::diff`].
-//! - [`backend`]: [`backend::Backend`] trait, minimal-ANSI
-//!   [`backend::TermBackend`] with synchronized output framing, and in-memory
-//!   [`backend::TestBackend`].
-//! - [`terminal`]: Double-buffered [`terminal::Terminal`] driver and
-//!   [`terminal::Frame`] view.
-//! - [`widgets`]: [`widgets::Widget`] and [`widgets::StatefulWidget`] traits
-//!   plus [`widgets::Block`], [`widgets::Paragraph`], [`widgets::List`],
-//!   [`widgets::Scrollbar`], and [`widgets::Clear`].
+//! - [`style`]: [`style::Color`], [`style::Modifier`], and composable [`style::Style`] patches.
+//! - [`text`]: Unicode-width-aware [`text::Span`], [`text::Line`], and [`text::Text`].
+//! - [`buffer`]: Grapheme- and wide-character-aware [`buffer::Cell`] grid ([`buffer::Buffer`]) with
+//!   minimal frame [`buffer::Buffer::diff`].
+//! - [`backend`]: [`backend::Backend`] trait, minimal-ANSI [`backend::TermBackend`] with
+//!   synchronized output framing, and in-memory [`backend::TestBackend`].
+//! - [`terminal`]: Double-buffered [`terminal::Terminal`] driver and [`terminal::Frame`] view.
+//! - [`widgets`]: [`widgets::Widget`] and [`widgets::StatefulWidget`] traits plus
+//!   [`widgets::Block`], [`widgets::Paragraph`], [`widgets::List`], [`widgets::Scrollbar`], and
+//!   [`widgets::Clear`].
 //!
 //! # Quick Start
 //!
@@ -60,6 +56,8 @@
 //!     "                ",
 //! ]);
 //! ```
+
+#![deny(missing_docs)]
 
 pub mod backend;
 pub mod buffer;

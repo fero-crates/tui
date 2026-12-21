@@ -65,11 +65,8 @@ fn layout_constraints_length_fill_min_max_percentage_ratio() {
     assert_eq!(fills[1].width, 5);
 
     // Percentage
-    let pct = Layout::horizontal(&[
-        Constraint::Percentage(25),
-        Constraint::Percentage(75),
-    ])
-    .split(Rect::new(0, 0, 80, 10));
+    let pct = Layout::horizontal(&[Constraint::Percentage(25), Constraint::Percentage(75)])
+        .split(Rect::new(0, 0, 80, 10));
     assert_eq!(pct[0], Rect::new(0, 0, 20, 10));
     assert_eq!(pct[1], Rect::new(20, 0, 60, 10));
 
@@ -125,7 +122,11 @@ fn style_modifiers_and_patching() {
     m.remove(Modifier::ITALIC);
     assert!(!m.contains(Modifier::ITALIC));
 
-    let base = Style::new().fg(Color::White).bg(Color::Black).bold().italic();
+    let base = Style::new()
+        .fg(Color::White)
+        .bg(Color::Black)
+        .bold()
+        .italic();
     let patch = Style::new().fg(Color::Red).not_bold().underlined();
     let combined = base.patch(patch);
     assert_eq!(combined.fg, Some(Color::Red));
@@ -204,7 +205,8 @@ fn buffer_diff_minimal_and_wide_char_invalidation() {
     assert_eq!(d1[0].0, 1);
     assert_eq!(d1[0].2.symbol(), "!");
 
-    // Replacing wide '世' (cols 3,4) with "a " must emit BOTH col 3 and col 4 so no ghost half stays.
+    // Replacing wide '世' (cols 3,4) with "a " must emit BOTH col 3 and col 4 so no ghost half
+    // stays.
     let mut narrow_over_wide = prev.clone();
     narrow_over_wide.set_string(3, 0, "a", Style::default());
     let d2 = prev.diff(&narrow_over_wide);
@@ -319,11 +321,8 @@ fn widget_block_border_types_and_title_alignment() {
     })
     .unwrap();
 
-    term.backend().assert_buffer_lines(&[
-        "╔════Hi════╗",
-        "║          ║",
-        "╚══════════╝",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["╔════Hi════╗", "║          ║", "╚══════════╝"]);
 
     let mut thick_term = Terminal::new(TestBackend::new(8, 3)).unwrap();
     thick_term
@@ -336,11 +335,9 @@ fn widget_block_border_types_and_title_alignment() {
         })
         .unwrap();
 
-    thick_term.backend().assert_buffer_lines(&[
-        "┏━━━━━R┓",
-        "┃      ┃",
-        "┗━━━━━━┛",
-    ]);
+    thick_term
+        .backend()
+        .assert_buffer_lines(&["┏━━━━━R┓", "┃      ┃", "┗━━━━━━┛"]);
 }
 
 #[test]
@@ -352,11 +349,8 @@ fn widget_paragraph_ascii_and_cjk_wrapping_and_scroll() {
         f.render_widget(p, f.area());
     })
     .unwrap();
-    term.backend().assert_buffer_lines(&[
-        "hello     ",
-        "world foo ",
-        "          ",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["hello     ", "world foo ", "          "]);
 
     // CJK soft-wrapping inside width-5 viewport (each char is width 2 -> 2 chars per line)
     let mut cjk_term = Terminal::new(TestBackend::new(5, 3)).unwrap();
@@ -366,11 +360,9 @@ fn widget_paragraph_ascii_and_cjk_wrapping_and_scroll() {
             f.render_widget(p, f.area());
         })
         .unwrap();
-    cjk_term.backend().assert_buffer_lines(&[
-        "你好 ",
-        "世界 ",
-        "测试 ",
-    ]);
+    cjk_term
+        .backend()
+        .assert_buffer_lines(&["你好 ", "世界 ", "测试 "]);
 
     // Vertical scroll + center alignment
     let mut scroll_term = Terminal::new(TestBackend::new(10, 2)).unwrap();
@@ -382,10 +374,9 @@ fn widget_paragraph_ascii_and_cjk_wrapping_and_scroll() {
             f.render_widget(p, f.area());
         })
         .unwrap();
-    scroll_term.backend().assert_buffer_lines(&[
-        "  line1   ",
-        "  line2   ",
-    ]);
+    scroll_term
+        .backend()
+        .assert_buffer_lines(&["  line1   ", "  line2   "]);
 }
 
 #[test]
@@ -403,11 +394,8 @@ fn widget_list_with_state_and_scrolling() {
 
     // Selecting index 3 in a height-3 viewport scrolls offset to 1 (showing 1, 2, 3).
     assert_eq!(state.offset(), 1);
-    term.backend().assert_buffer_lines(&[
-        "  beta    ",
-        "  gamma   ",
-        "> delta   ",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["  beta    ", "  gamma   ", "> delta   "]);
     assert_eq!(term.backend().buffer().get(0, 2).fg, Color::Yellow);
     assert!(term.backend().buffer().get(0, 2).modifier.contains(Modifier::BOLD));
 }
@@ -415,7 +403,9 @@ fn widget_list_with_state_and_scrolling() {
 #[test]
 fn widget_scrollbar_vertical_and_horizontal() {
     let mut term = Terminal::new(TestBackend::new(3, 6)).unwrap();
-    let mut state = ScrollbarState::new(10).position(0).viewport_content_length(3);
+    let mut state = ScrollbarState::new(10)
+        .position(0)
+        .viewport_content_length(3);
 
     term.draw(|f| {
         let sb = Scrollbar::new(ScrollbarOrientation::VerticalRight);
@@ -423,14 +413,8 @@ fn widget_scrollbar_vertical_and_horizontal() {
     })
     .unwrap();
 
-    term.backend().assert_buffer_lines(&[
-        "  ▲",
-        "  █",
-        "  │",
-        "  │",
-        "  │",
-        "  ▼",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["  ▲", "  █", "  │", "  │", "  │", "  ▼"]);
 
     // Move scrollbar to the end.
     state.last();
@@ -440,34 +424,28 @@ fn widget_scrollbar_vertical_and_horizontal() {
     })
     .unwrap();
 
-    term.backend().assert_buffer_lines(&[
-        "  ▲",
-        "  │",
-        "  │",
-        "  │",
-        "  █",
-        "  ▼",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["  ▲", "  │", "  │", "  │", "  █", "  ▼"]);
 }
 
 #[test]
 fn widget_clear_over_cjk_popup() {
     let mut term = Terminal::new(TestBackend::new(8, 3)).unwrap();
     term.draw(|f| {
-        f.buffer_mut().set_string(0, 0, "你好世界", Style::default());
-        f.buffer_mut().set_string(0, 1, "你好世界", Style::default());
-        f.buffer_mut().set_string(0, 2, "你好世界", Style::default());
+        f.buffer_mut()
+            .set_string(0, 0, "你好世界", Style::default());
+        f.buffer_mut()
+            .set_string(0, 1, "你好世界", Style::default());
+        f.buffer_mut()
+            .set_string(0, 2, "你好世界", Style::default());
         // Clear columns 1..7 on row 1 — slices right through '你' (0,1) and '界' (6,7)!
         f.render_widget(Clear, Rect::new(1, 1, 6, 1));
     })
     .unwrap();
 
     // Both straddling CJK characters on row 1 are cleanly cleared to spaces.
-    term.backend().assert_buffer_lines(&[
-        "你好世界",
-        "        ",
-        "你好世界",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["你好世界", "        ", "你好世界"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -486,10 +464,8 @@ fn terminal_double_buffer_cursor_and_autoresize() {
     .unwrap();
     assert!(term.backend().cursor_visible());
     assert_eq!(term.backend().cursor_position(), (4, 1));
-    term.backend().assert_buffer_lines(&[
-        "Frame 1   ",
-        "          ",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["Frame 1   ", "          "]);
 
     // Frame 2: omit cursor -> cursor automatically hidden; old text cleared!
     term.draw(|f| {
@@ -497,10 +473,8 @@ fn terminal_double_buffer_cursor_and_autoresize() {
     })
     .unwrap();
     assert!(!term.backend().cursor_visible());
-    term.backend().assert_buffer_lines(&[
-        "          ",
-        "Frame 2   ",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["          ", "Frame 2   "]);
 
     // Resize backend and verify Terminal::draw autoresizes automatically.
     term.backend_mut().resize(6, 2);
@@ -511,25 +485,16 @@ fn terminal_double_buffer_cursor_and_autoresize() {
         })
         .unwrap();
     assert_eq!(drawn_area, Rect::new(0, 0, 6, 2));
-    term.backend().assert_buffer_lines(&[
-        "Small ",
-        "      ",
-    ]);
+    term.backend().assert_buffer_lines(&["Small ", "      "]);
 
     // Clear resets screen and previous buffer, then next draw repaints cleanly.
     term.clear().unwrap();
-    term.backend().assert_buffer_lines(&[
-        "      ",
-        "      ",
-    ]);
+    term.backend().assert_buffer_lines(&["      ", "      "]);
     term.draw(|f| {
         f.render_widget(Paragraph::new("Again"), f.area());
     })
     .unwrap();
-    term.backend().assert_buffer_lines(&[
-        "Again ",
-        "      ",
-    ]);
+    term.backend().assert_buffer_lines(&["Again ", "      "]);
 }
 
 #[test]
@@ -560,10 +525,12 @@ fn layout_over_constrained_and_edge_cases() {
 #[test]
 fn buffer_spans_lines_styles_and_shifted_wide_overwrite() {
     let mut buf = Buffer::empty(Rect::new(0, 0, 8, 2));
-    let line = Line::from(vec![
+    let line = Line::from(
+        vec![
         Span::styled("AB", Style::new().fg(Color::Red)),
         Span::styled("中文", Style::new().fg(Color::Green).bold()),
-    ]);
+    ],
+    );
     let (end_x, _) = buf.set_line(0, 0, &line, 8);
     assert_eq!(end_x, 6);
     assert_eq!(buf.get(0, 0).fg, Color::Red);
@@ -596,18 +563,18 @@ fn widget_paragraph_styled_wrap_hard_wrap_and_horizontal_scroll() {
     // Multi-span styled wrapping preserves per-span colors across line breaks
     let mut term = Terminal::new(TestBackend::new(8, 2)).unwrap();
     term.draw(|f| {
-        let line = Line::from(vec![
+        let line = Line::from(
+            vec![
             Span::styled("red ", Style::new().fg(Color::Red)),
             Span::styled("blueword", Style::new().fg(Color::Blue)),
-        ]);
+        ],
+        );
         let p = Paragraph::new(line).wrap(Wrap { trim: true });
         f.render_widget(p, f.area());
     })
     .unwrap();
-    term.backend().assert_buffer_lines(&[
-        "red     ",
-        "blueword",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["red     ", "blueword"]);
     assert_eq!(term.backend().buffer().get(0, 0).fg, Color::Red);
     assert_eq!(term.backend().buffer().get(0, 1).fg, Color::Blue);
 
@@ -618,11 +585,8 @@ fn widget_paragraph_styled_wrap_hard_wrap_and_horizontal_scroll() {
         f.render_widget(p, f.area());
     })
     .unwrap();
-    hard.backend().assert_buffer_lines(&[
-        "abcd",
-        "efgh",
-        "ij  ",
-    ]);
+    hard.backend()
+        .assert_buffer_lines(&["abcd", "efgh", "ij  "]);
 
     // Horizontal scroll on unwrapped paragraph
     let mut hscroll = Terminal::new(TestBackend::new(5, 1)).unwrap();
@@ -638,16 +602,16 @@ fn widget_paragraph_styled_wrap_hard_wrap_and_horizontal_scroll() {
 #[test]
 fn widget_scrollbar_horizontal_and_block_partial_borders() {
     let mut term = Terminal::new(TestBackend::new(8, 2)).unwrap();
-    let mut state = ScrollbarState::new(10).position(5).viewport_content_length(2);
+    let mut state = ScrollbarState::new(10)
+        .position(5)
+        .viewport_content_length(2);
     term.draw(|f| {
         let sb = Scrollbar::new(ScrollbarOrientation::HorizontalBottom);
         f.render_stateful_widget(sb, f.area(), &mut state);
     })
     .unwrap();
-    term.backend().assert_buffer_lines(&[
-        "        ",
-        "◄───█──►",
-    ]);
+    term.backend()
+        .assert_buffer_lines(&["        ", "◄───█──►"]);
 
     let mut bterm = Terminal::new(TestBackend::new(6, 3)).unwrap();
     bterm
@@ -659,11 +623,9 @@ fn widget_scrollbar_horizontal_and_block_partial_borders() {
             f.render_widget(b, f.area());
         })
         .unwrap();
-    bterm.backend().assert_buffer_lines(&[
-        "──────",
-        "      ",
-        "──────",
-    ]);
+    bterm
+        .backend()
+        .assert_buffer_lines(&["──────", "      ", "──────"]);
 }
 
 #[test]
@@ -706,4 +668,3 @@ fn term_backend_indexed_colors_modifiers_and_controls() {
     assert!(out.contains("3;4;7;9"));
     assert!(out.contains("\x1b[1;3H"));
 }
-

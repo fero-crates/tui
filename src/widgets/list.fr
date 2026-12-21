@@ -108,18 +108,12 @@ impl ListState {
     /// Advances the selection to the next item (or `0` if nothing was
     /// selected).
     pub fn select_next(&mut self) {
-        self.selected = Some(match self.selected {
-            Some(i) => i.saturating_add(1),
-            None => 0,
-        });
+        self.selected = Some(self.selected.map_or(0, |i| i.saturating_add(1)));
     }
 
     /// Moves the selection to the previous item (saturating at `0`).
     pub fn select_previous(&mut self) {
-        self.selected = Some(match self.selected {
-            Some(i) => i.saturating_sub(1),
-            None => 0,
-        });
+        self.selected = Some(self.selected.map_or(0, |i| i.saturating_sub(1)));
     }
 
     /// Returns the index of the first visible item.
