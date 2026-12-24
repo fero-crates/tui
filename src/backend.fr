@@ -22,8 +22,8 @@
 //! backend.flush().unwrap();
 //!
 //! let text = String::from_utf8(out).unwrap();
-//! assert!(text.starts_with(term::SYNC_UPDATE_BEGIN));
-//! assert!(text.ends_with(term::SYNC_UPDATE_END));
+//! assert!(text.starts_with(term::control::SYNC_UPDATE_BEGIN));
+//! assert!(text.ends_with(term::control::SYNC_UPDATE_END));
 //! assert!(text.contains("Hello"));
 //! ```
 
@@ -67,7 +67,7 @@ pub trait Backend {
 /// Minimizes emitted bytes by skipping redundant cursor moves for adjacent
 /// cells, skipping redundant SGR style/color transitions, combining attribute
 /// changes into single SGR sequences, and wrapping each non-empty frame flush
-/// in `term::SYNC_UPDATE_BEGIN` / `term::SYNC_UPDATE_END` to eliminate
+/// in `term::control::SYNC_UPDATE_BEGIN` / `term::control::SYNC_UPDATE_END` to eliminate
 /// flicker.
 pub struct TermBackend<W: io::Write> {
     writer: W,
@@ -79,7 +79,7 @@ pub struct TermBackend<W: io::Write> {
 impl<W: io::Write> TermBackend<W> {
     /// Creates a new [`TermBackend`] writing ANSI sequences to `writer`.
     ///
-    /// Terminal size is queried via `term::size` unless overridden with
+    /// Terminal size is queried via `term::detect::size` unless overridden with
     /// [`TermBackend::with_size`] or [`TermBackend::set_size`].
     pub fn new(writer: W) -> TermBackend<W> {
         TermBackend {
@@ -184,19 +184,21 @@ impl<W: io::Write> Backend for TermBackend<W> {
 
         // Leave terminal SGR state clean after the frame.
         if fg != Color::Reset || bg != Color::Reset || !modifier.is_empty() {
-            self.buf.extend_from_slice(term::RESET.as_bytes());
+            self.buf.extend_from_slice(term::control::RESET.as_bytes());
         }
 
         Ok(())
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        self.buf.extend_from_slice(term::HIDE_CURSOR.as_bytes());
+        self.buf
+            .extend_from_slice(term::control::HIDE_CURSOR.as_bytes());
         Ok(())
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
-        self.buf.extend_from_slice(term::SHOW_CURSOR.as_bytes());
+        self.buf
+            .extend_from_slice(term::control::SHOW_CURSOR.as_bytes());
         Ok(())
     }
 
@@ -206,8 +208,9 @@ impl<W: io::Write> Backend for TermBackend<W> {
     }
 
     fn clear(&mut self) -> io::Result<()> {
-        self.buf.extend_from_slice(term::RESET.as_bytes());
-        self.buf.extend_from_slice(term::CLEAR_SCREEN.as_bytes());
+        self.buf.extend_from_slice(term::control::RESET.as_bytes());
+        self.buf
+            .extend_from_slice(term::control::CLEAR_SCREEN.as_bytes());
         Ok(())
     }
 
@@ -215,7 +218,7 @@ impl<W: io::Write> Backend for TermBackend<W> {
         if let Some(area) = self.size_override {
             return Ok(area);
         }
-        match term::size() {
+        match term::detect::size() {
             Some((cols, rows)) => Ok(Rect::new(0, 0, cols, rows)),
             None => Err(io::Error::new(
                 io::ErrorKind::Other,
@@ -227,11 +230,13 @@ impl<W: io::Write> Backend for TermBackend<W> {
     fn flush(&mut self) -> io::Result<()> {
         if !self.buf.is_empty() {
             if self.sync_update {
-                self.writer.write_all(term::SYNC_UPDATE_BEGIN.as_bytes())?;
+                self.writer
+                    .write_all(term::control::SYNC_UPDATE_BEGIN.as_bytes())?;
             }
             self.writer.write_all(&self.buf)?;
             if self.sync_update {
-                self.writer.write_all(term::SYNC_UPDATE_END.as_bytes())?;
+                self.writer
+                    .write_all(term::control::SYNC_UPDATE_END.as_bytes())?;
             }
             self.buf.clear();
         }

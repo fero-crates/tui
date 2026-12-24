@@ -263,8 +263,8 @@ fn term_backend_minimal_ansi_and_sync_update() {
 
     let out = String::from_utf8(bytes).unwrap();
     // Synchronized update framing.
-    assert!(out.starts_with(term::SYNC_UPDATE_BEGIN));
-    assert!(out.ends_with(term::SYNC_UPDATE_END));
+    assert!(out.starts_with(term::control::SYNC_UPDATE_BEGIN));
+    assert!(out.ends_with(term::control::SYNC_UPDATE_END));
 
     // Only ONE cursor move for "ABCD" (1-based row 1, col 3 -> \x1b[1;3H),
     // and ONE combined SGR (\x1b[1;31;44m) for all 4 adjacent cells!
@@ -281,7 +281,7 @@ fn term_backend_minimal_ansi_and_sync_update() {
     assert!(!out.contains("\x1b[2;5H"));
 
     // SGR reset emitted before SYNC_UPDATE_END
-    assert!(out.contains(term::RESET));
+    assert!(out.contains(term::control::RESET));
 }
 
 #[test]
@@ -660,9 +660,9 @@ fn term_backend_indexed_colors_modifiers_and_controls() {
     }
 
     let out = String::from_utf8(bytes).unwrap();
-    assert!(out.contains(term::CLEAR_SCREEN));
-    assert!(out.contains(term::HIDE_CURSOR));
-    assert!(out.contains(term::SHOW_CURSOR));
+    assert!(out.contains(term::control::CLEAR_SCREEN));
+    assert!(out.contains(term::control::HIDE_CURSOR));
+    assert!(out.contains(term::control::SHOW_CURSOR));
     assert!(out.contains("38;5;196"));
     assert!(out.contains("48;5;236"));
     assert!(out.contains("3;4;7;9"));

@@ -8,8 +8,8 @@
 //! # Examples
 //!
 //! ```
+//! use tui::Terminal;
 //! use tui::backend::TestBackend;
-//! use tui::terminal::Terminal;
 //! use tui::widgets::{Block, Paragraph};
 //!
 //! let mut terminal = Terminal::new(TestBackend::new(12, 3)).unwrap();
