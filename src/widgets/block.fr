@@ -252,56 +252,36 @@ impl Widget for Block {
 
         if self.borders.contains(Borders::LEFT) {
             for y in top..=bottom {
-                let cell = buf.get_mut(left, y);
-                cell.set_symbol(sym.vertical);
-                cell.skip = false;
-                cell.set_style(self.border_style);
+                buf.set_cell_symbol(left, y, sym.vertical, self.border_style);
             }
         }
         if self.borders.contains(Borders::RIGHT) {
             for y in top..=bottom {
-                let cell = buf.get_mut(right, y);
-                cell.set_symbol(sym.vertical);
-                cell.skip = false;
-                cell.set_style(self.border_style);
+                buf.set_cell_symbol(right, y, sym.vertical, self.border_style);
             }
         }
         if self.borders.contains(Borders::TOP) {
             for x in left..=right {
-                let cell = buf.get_mut(x, top);
-                cell.set_symbol(sym.horizontal);
-                cell.skip = false;
-                cell.set_style(self.border_style);
+                buf.set_cell_symbol(x, top, sym.horizontal, self.border_style);
             }
         }
         if self.borders.contains(Borders::BOTTOM) {
             for x in left..=right {
-                let cell = buf.get_mut(x, bottom);
-                cell.set_symbol(sym.horizontal);
-                cell.skip = false;
-                cell.set_style(self.border_style);
+                buf.set_cell_symbol(x, bottom, sym.horizontal, self.border_style);
             }
         }
 
         if self.borders.contains(Borders::TOP | Borders::LEFT) {
-            let cell = buf.get_mut(left, top);
-            cell.set_symbol(sym.top_left);
-            cell.set_style(self.border_style);
+            buf.set_cell_symbol(left, top, sym.top_left, self.border_style);
         }
         if self.borders.contains(Borders::TOP | Borders::RIGHT) {
-            let cell = buf.get_mut(right, top);
-            cell.set_symbol(sym.top_right);
-            cell.set_style(self.border_style);
+            buf.set_cell_symbol(right, top, sym.top_right, self.border_style);
         }
         if self.borders.contains(Borders::BOTTOM | Borders::LEFT) {
-            let cell = buf.get_mut(left, bottom);
-            cell.set_symbol(sym.bottom_left);
-            cell.set_style(self.border_style);
+            buf.set_cell_symbol(left, bottom, sym.bottom_left, self.border_style);
         }
         if self.borders.contains(Borders::BOTTOM | Borders::RIGHT) {
-            let cell = buf.get_mut(right, bottom);
-            cell.set_symbol(sym.bottom_right);
-            cell.set_style(self.border_style);
+            buf.set_cell_symbol(right, bottom, sym.bottom_right, self.border_style);
         }
 
         if let Some(title) = self.title {

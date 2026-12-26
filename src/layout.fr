@@ -3,7 +3,7 @@
 //!
 //! # Examples
 //!
-//! ```
+//! ```fero
 //! use tui::layout::{Constraint, Layout, Rect};
 //!
 //! let area = Rect::new(0, 0, 80, 24);

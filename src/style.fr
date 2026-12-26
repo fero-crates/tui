@@ -2,7 +2,7 @@
 //!
 //! # Examples
 //!
-//! ```
+//! ```fero
 //! use tui::style::{Color, Modifier, Style};
 //!
 //! let base = Style::new().fg(Color::White).bg(Color::Black).bold();

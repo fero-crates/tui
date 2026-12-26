@@ -7,7 +7,7 @@
 //!
 //! # Examples
 //!
-//! ```
+//! ```fero
 //! use tui::Terminal;
 //! use tui::backend::TestBackend;
 //! use tui::widgets::{Block, Paragraph};

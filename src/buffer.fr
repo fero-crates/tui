@@ -1,7 +1,7 @@
 //! Shared cell-grid [`Buffer`] and [`Cell`] types.
 //!
 //! [`Buffer`] is the frontend-agnostic intermediate representation shared by
-//! terminal renderers ([`crate::backend::TermBackend`]), snapshot test
+//! terminal renderers (`crate::backend::TermBackend`), snapshot test
 //! backends ([`crate::backend::TestBackend`]), and GPU/window frontends.
 //!
 //! Text writes are grapheme-cluster-aware via `unicode::grapheme::graphemes`
@@ -12,7 +12,7 @@
 //!
 //! # Examples
 //!
-//! ```
+//! ```fero
 //! use tui::{
 //!     buffer::Buffer,
 //!     layout::Rect,
@@ -226,6 +226,8 @@ impl Buffer {
     /// Converts `(x, y)` coordinates into a flat index into
     /// [`Buffer::content`].
     ///
+    /// # Panics
+    ///
     /// Panics if `(x, y)` is outside [`Buffer::area`].
     #[inline]
     pub fn index_of(&self, x: u16, y: u16) -> usize {
@@ -254,6 +256,10 @@ impl Buffer {
 
     /// Converts a flat index in [`Buffer::content`] back to `(x, y)`
     /// coordinates.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index >= self.content().len()`.
     #[inline]
     pub fn pos_of(&self, index: usize) -> (u16, u16) {
         assert!(
@@ -270,6 +276,8 @@ impl Buffer {
 
     /// Returns an immutable reference to the [`Cell`] at `(x, y)`.
     ///
+    /// # Panics
+    ///
     /// Panics if `(x, y)` is outside [`Buffer::area`].
     #[inline]
     pub fn get(&self, x: u16, y: u16) -> &Cell {
@@ -279,11 +287,39 @@ impl Buffer {
 
     /// Returns a mutable reference to the [`Cell`] at `(x, y)`.
     ///
+    /// # Panics
+    ///
     /// Panics if `(x, y)` is outside [`Buffer::area`].
     #[inline]
     pub fn get_mut(&mut self, x: u16, y: u16) -> &mut Cell {
         let idx = self.index_of(x, y);
         &mut self.content[idx]
+    }
+
+    /// Writes a single-column `symbol` at `(x, y)` with `style`, clearing any
+    /// straddling leading or trailing wide-character half so no broken glyphs
+    /// remain.
+    pub(crate) fn set_cell_symbol(&mut self, x: u16, y: u16, symbol: &str, style: Style) {
+        if !self.area.contains(x, y) {
+            return;
+        }
+        if x > self.area.left() && self.get(x, y).skip {
+            let prev = self.get_mut(x - 1, y);
+            prev.set_symbol(" ");
+            prev.skip = false;
+        }
+        {
+            let cell = self.get_mut(x, y);
+            cell.set_symbol(symbol);
+            cell.skip = false;
+            cell.set_style(style);
+        }
+        let next_x = x.saturating_add(1);
+        if next_x > x && next_x < self.area.right() && self.get(next_x, y).skip {
+            let next = self.get_mut(next_x, y);
+            next.set_symbol(" ");
+            next.skip = false;
+        }
     }
 
     /// Writes `s` starting at `(x, y)` with `style`, clipping at the right

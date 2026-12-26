@@ -1,7 +1,8 @@
 use std::bench::{Bencher, black_box};
 
+#[cfg(feature = "term")]
+use tui::backend::{Backend, TermBackend};
 use tui::{
-    backend::{Backend, TermBackend},
     buffer::Buffer,
     layout::Rect,
     style::{Color, Style},
@@ -74,6 +75,7 @@ fn bench_buffer_diff_200x60_incremental(b: &mut Bencher) {
     });
 }
 
+#[cfg(feature = "term")]
 #[bench]
 fn bench_term_backend_emit_200x60_full(b: &mut Bencher) {
     let area = Rect::new(0, 0, WIDTH, HEIGHT);
@@ -101,6 +103,7 @@ fn bench_term_backend_emit_200x60_full(b: &mut Bencher) {
     });
 }
 
+#[cfg(feature = "term")]
 #[bench]
 fn bench_full_frame_pipeline_200x60(b: &mut Bencher) {
     let area = Rect::new(0, 0, WIDTH, HEIGHT);

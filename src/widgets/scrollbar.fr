@@ -98,11 +98,11 @@ pub struct Scrollbar {
     orientation: ScrollbarOrientation,
     thumb_symbol: String,
     thumb_style: Style,
-    track_symbol: Option<String>,
+    track_symbol: Option<Option<String>>,
     track_style: Style,
-    begin_symbol: Option<String>,
+    begin_symbol: Option<Option<String>>,
     begin_style: Style,
-    end_symbol: Option<String>,
+    end_symbol: Option<Option<String>>,
     end_style: Style,
 }
 
@@ -115,25 +115,24 @@ impl Default for Scrollbar {
 impl Scrollbar {
     /// Creates a [`Scrollbar`] with default glyphs for `orientation`.
     pub fn new(orientation: ScrollbarOrientation) -> Scrollbar {
-        let (track, begin, end) = if orientation.is_vertical() {
-            ("│", "▲", "▼")
-        } else {
-            ("─", "◄", "►")
-        };
         Scrollbar {
             orientation,
             thumb_symbol: String::from("█"),
             thumb_style: Style::default(),
-            track_symbol: Some(String::from(track)),
+            track_symbol: None,
             track_style: Style::default(),
-            begin_symbol: Some(String::from(begin)),
+            begin_symbol: None,
             begin_style: Style::default(),
-            end_symbol: Some(String::from(end)),
+            end_symbol: None,
             end_style: Style::default(),
         }
     }
 
     /// Changes the orientation of the scrollbar.
+    ///
+    /// Default track/begin/end symbols automatically adapt to the new
+    /// orientation unless explicitly overridden via [`Scrollbar::track_symbol`],
+    /// [`Scrollbar::begin_symbol`], or [`Scrollbar::end_symbol`].
     pub fn orientation(mut self, orientation: ScrollbarOrientation) -> Scrollbar {
         self.orientation = orientation;
         self
@@ -153,7 +152,7 @@ impl Scrollbar {
 
     /// Sets or disables the track background glyph.
     pub fn track_symbol(mut self, symbol: Option<&str>) -> Scrollbar {
-        self.track_symbol = symbol.map(String::from);
+        self.track_symbol = Some(symbol.map(String::from));
         self
     }
 
@@ -165,7 +164,7 @@ impl Scrollbar {
 
     /// Sets or disables the start arrow glyph.
     pub fn begin_symbol(mut self, symbol: Option<&str>) -> Scrollbar {
-        self.begin_symbol = symbol.map(String::from);
+        self.begin_symbol = Some(symbol.map(String::from));
         self
     }
 
@@ -177,7 +176,7 @@ impl Scrollbar {
 
     /// Sets or disables the end arrow glyph.
     pub fn end_symbol(mut self, symbol: Option<&str>) -> Scrollbar {
-        self.end_symbol = symbol.map(String::from);
+        self.end_symbol = Some(symbol.map(String::from));
         self
     }
 
@@ -207,14 +206,32 @@ impl StatefulWidget for Scrollbar {
         }
 
         let is_vertical = self.orientation.is_vertical();
+        let (default_track, default_begin, default_end) = if is_vertical {
+            ("│", "▲", "▼")
+        } else {
+            ("─", "◄", "►")
+        };
+        let track_sym = match &self.track_symbol {
+            Some(opt) => opt.as_deref(),
+            None => Some(default_track),
+        };
+        let begin_sym = match &self.begin_symbol {
+            Some(opt) => opt.as_deref(),
+            None => Some(default_begin),
+        };
+        let end_sym = match &self.end_symbol {
+            Some(opt) => opt.as_deref(),
+            None => Some(default_end),
+        };
+
         let axis_len = if is_vertical {
             area.height as usize
         } else {
             area.width as usize
         };
 
-        let has_begin = self.begin_symbol.is_some() && axis_len >= 2;
-        let has_end = self.end_symbol.is_some() && axis_len >= if has_begin { 3 } else { 2 };
+        let has_begin = begin_sym.is_some() && axis_len >= 2;
+        let has_end = end_sym.is_some() && axis_len >= if has_begin { 3 } else { 2 };
 
         let track_start = if has_begin { 1usize } else { 0usize };
         let track_end = axis_len - if has_end { 1usize } else { 0usize };
@@ -268,29 +285,17 @@ impl StatefulWidget for Scrollbar {
             };
 
             if has_begin && i == 0 {
-                if let Some(sym) = self.begin_symbol.as_deref() {
-                    let cell = buf.get_mut(x, y);
-                    cell.set_symbol(sym);
-                    cell.skip = false;
-                    cell.set_style(self.begin_style);
+                if let Some(sym) = begin_sym {
+                    buf.set_cell_symbol(x, y, sym, self.begin_style);
                 }
             } else if has_end && i == axis_len - 1 {
-                if let Some(sym) = self.end_symbol.as_deref() {
-                    let cell = buf.get_mut(x, y);
-                    cell.set_symbol(sym);
-                    cell.skip = false;
-                    cell.set_style(self.end_style);
+                if let Some(sym) = end_sym {
+                    buf.set_cell_symbol(x, y, sym, self.end_style);
                 }
             } else if i >= thumb_start && i < thumb_end {
-                let cell = buf.get_mut(x, y);
-                cell.set_symbol(&self.thumb_symbol);
-                cell.skip = false;
-                cell.set_style(self.thumb_style);
-            } else if let Some(sym) = self.track_symbol.as_deref() {
-                let cell = buf.get_mut(x, y);
-                cell.set_symbol(sym);
-                cell.skip = false;
-                cell.set_style(self.track_style);
+                buf.set_cell_symbol(x, y, &self.thumb_symbol, self.thumb_style);
+            } else if let Some(sym) = track_sym {
+                buf.set_cell_symbol(x, y, sym, self.track_style);
             }
         }
     }

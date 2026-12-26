@@ -1,11 +1,12 @@
-//! Rendering backends: the [`Backend`] trait, minimal-ANSI [`TermBackend`],
-//! and deterministic in-memory [`TestBackend`] for snapshot testing.
+//! Rendering backends: the [`Backend`] trait, minimal-ANSI `TermBackend`
+//! (enabled by the default `term` feature), and deterministic in-memory
+//! [`TestBackend`] for snapshot testing.
 //!
 //! # Examples
 //!
-//! ```
+//! ```fero
 //! use tui::{
-//!     backend::{Backend, TermBackend},
+//!     backend::{Backend, TestBackend},
 //!     buffer::Buffer,
 //!     layout::Rect,
 //!     style::{Color, Style},
@@ -16,15 +17,10 @@
 //! next.set_string(0, 0, "Hello", Style::new().fg(Color::Green));
 //!
 //! let updates = prev.diff(&next);
-//! let mut out: Vec<u8> = Vec::new();
-//! let mut backend = TermBackend::with_size(&mut out, 10, 1);
+//! let mut backend = TestBackend::new(10, 1);
 //! backend.draw(&updates).unwrap();
 //! backend.flush().unwrap();
-//!
-//! let text = String::from_utf8(out).unwrap();
-//! assert!(text.starts_with(term::control::SYNC_UPDATE_BEGIN));
-//! assert!(text.ends_with(term::control::SYNC_UPDATE_END));
-//! assert!(text.contains("Hello"));
+//! backend.assert_buffer_lines(&["Hello     "]);
 //! ```
 
 use std::io;
@@ -34,7 +30,6 @@ use unicode::width::str_width;
 use crate::{
     buffer::{Buffer, Cell},
     layout::Rect,
-    style::{Color, Modifier},
 };
 
 /// Abstraction over a cell-grid rendering target (ANSI terminal, in-memory test
@@ -69,6 +64,33 @@ pub trait Backend {
 /// changes into single SGR sequences, and wrapping each non-empty frame flush
 /// in `term::control::SYNC_UPDATE_BEGIN` / `term::control::SYNC_UPDATE_END` to eliminate
 /// flicker.
+///
+/// # Examples
+///
+/// ```fero
+/// use tui::{
+///     backend::{Backend, TermBackend},
+///     buffer::Buffer,
+///     layout::Rect,
+///     style::{Color, Style},
+/// };
+///
+/// let prev = Buffer::empty(Rect::new(0, 0, 10, 1));
+/// let mut next = Buffer::empty(Rect::new(0, 0, 10, 1));
+/// next.set_string(0, 0, "Hello", Style::new().fg(Color::Green));
+///
+/// let updates = prev.diff(&next);
+/// let mut out: Vec<u8> = Vec::new();
+/// let mut backend = TermBackend::with_size(&mut out, 10, 1);
+/// backend.draw(&updates).unwrap();
+/// backend.flush().unwrap();
+///
+/// let text = String::from_utf8(out).unwrap();
+/// assert!(text.starts_with(term::control::SYNC_UPDATE_BEGIN));
+/// assert!(text.ends_with(term::control::SYNC_UPDATE_END));
+/// assert!(text.contains("Hello"));
+/// ```
+#[cfg(feature = "term")]
 pub struct TermBackend<W: io::Write> {
     writer: W,
     buf: Vec<u8>,
@@ -76,6 +98,7 @@ pub struct TermBackend<W: io::Write> {
     sync_update: bool,
 }
 
+#[cfg(feature = "term")]
 impl<W: io::Write> TermBackend<W> {
     /// Creates a new [`TermBackend`] writing ANSI sequences to `writer`.
     ///
@@ -130,15 +153,16 @@ impl<W: io::Write> TermBackend<W> {
     }
 }
 
+#[cfg(feature = "term")]
 impl<W: io::Write> Backend for TermBackend<W> {
     fn draw(&mut self, content: &[(u16, u16, &Cell)]) -> io::Result<()> {
         if content.is_empty() {
             return Ok(());
         }
 
-        let mut fg = Color::Reset;
-        let mut bg = Color::Reset;
-        let mut modifier = Modifier::EMPTY;
+        let mut fg = crate::style::Color::Reset;
+        let mut bg = crate::style::Color::Reset;
+        let mut modifier = crate::style::Modifier::EMPTY;
         let mut last_pos: Option<(u16, u16)> = None;
 
         for &(x, y, cell) in content {
@@ -148,7 +172,7 @@ impl<W: io::Write> Backend for TermBackend<W> {
 
             // Skip redundant cursor moves when the cursor is already at (x, y).
             if last_pos != Some((x, y)) {
-                push_move_to(&mut self.buf, x, y);
+                ansi::push_move_to(&mut self.buf, x, y);
             }
 
             // Emit a single combined SGR sequence only if style changed.
@@ -161,15 +185,15 @@ impl<W: io::Write> Backend for TermBackend<W> {
                 let mut first = true;
 
                 if mod_changed {
-                    push_modifier_diff(&mut self.buf, modifier, cell.modifier, &mut first);
+                    ansi::push_modifier_diff(&mut self.buf, modifier, cell.modifier, &mut first);
                     modifier = cell.modifier;
                 }
                 if fg_changed {
-                    push_fg_color(&mut self.buf, cell.fg, &mut first);
+                    ansi::push_fg_color(&mut self.buf, cell.fg, &mut first);
                     fg = cell.fg;
                 }
                 if bg_changed {
-                    push_bg_color(&mut self.buf, cell.bg, &mut first);
+                    ansi::push_bg_color(&mut self.buf, cell.bg, &mut first);
                     bg = cell.bg;
                 }
 
@@ -183,7 +207,10 @@ impl<W: io::Write> Backend for TermBackend<W> {
         }
 
         // Leave terminal SGR state clean after the frame.
-        if fg != Color::Reset || bg != Color::Reset || !modifier.is_empty() {
+        if fg != crate::style::Color::Reset
+            || bg != crate::style::Color::Reset
+            || !modifier.is_empty()
+        {
             self.buf.extend_from_slice(term::control::RESET.as_bytes());
         }
 
@@ -203,7 +230,7 @@ impl<W: io::Write> Backend for TermBackend<W> {
     }
 
     fn set_cursor_position(&mut self, x: u16, y: u16) -> io::Result<()> {
-        push_move_to(&mut self.buf, x, y);
+        ansi::push_move_to(&mut self.buf, x, y);
         Ok(())
     }
 
@@ -253,191 +280,201 @@ fn cell_display_width(symbol: &str) -> u16 {
     str_width(symbol).max(1).min(u16::MAX as usize) as u16
 }
 
-#[inline]
-fn push_u16(buf: &mut Vec<u8>, mut n: u16) {
-    if n < 10 {
-        buf.push(b'0' + (n as u8));
-        return;
-    }
-    let mut digits = [0u8; 5];
-    let mut len = 0;
-    while n > 0 {
-        digits[len] = b'0' + ((n % 10) as u8);
-        n /= 10;
-        len += 1;
-    }
-    while len > 0 {
-        len -= 1;
-        buf.push(digits[len]);
-    }
-}
+#[cfg(feature = "term")]
+mod ansi {
+    use crate::style::{Color, Modifier};
 
-#[inline]
-fn push_u8(buf: &mut Vec<u8>, n: u8) {
-    push_u16(buf, n as u16);
-}
+    #[inline]
+    fn push_u16(buf: &mut Vec<u8>, mut n: u16) {
+        if n < 10 {
+            buf.push(b'0' + (n as u8));
+            return;
+        }
+        let mut digits = [0u8; 5];
+        let mut len = 0;
+        while n > 0 {
+            digits[len] = b'0' + ((n % 10) as u8);
+            n /= 10;
+            len += 1;
+        }
+        while len > 0 {
+            len -= 1;
+            buf.push(digits[len]);
+        }
+    }
 
-#[inline]
-fn push_move_to(buf: &mut Vec<u8>, x: u16, y: u16) {
-    buf.extend_from_slice(b"\x1b[");
-    push_u16(buf, y.saturating_add(1));
-    buf.push(b';');
-    push_u16(buf, x.saturating_add(1));
-    buf.push(b'H');
-}
+    #[inline]
+    fn push_u8(buf: &mut Vec<u8>, n: u8) {
+        push_u16(buf, n as u16);
+    }
 
-#[inline]
-fn push_sep(buf: &mut Vec<u8>, first: &mut bool) {
-    if *first {
-        *first = false;
-    } else {
+    #[inline]
+    pub(super) fn push_move_to(buf: &mut Vec<u8>, x: u16, y: u16) {
+        buf.extend_from_slice(b"\x1b[");
+        push_u16(buf, y.saturating_add(1));
         buf.push(b';');
-    }
-}
-
-#[inline]
-fn push_code(buf: &mut Vec<u8>, code: &[u8], first: &mut bool) {
-    push_sep(buf, first);
-    buf.extend_from_slice(code);
-}
-
-fn push_modifier_diff(buf: &mut Vec<u8>, from: Modifier, to: Modifier, first: &mut bool) {
-    let removed = from - to;
-    let mut added = to - from;
-
-    // SGR 22 disables both BOLD and DIM simultaneously, so if one is removed
-    // while the other remains active in `to`, re-emit the surviving attribute.
-    if removed.intersects(Modifier::BOLD | Modifier::DIM) {
-        push_code(buf, b"22", first);
-        if to.contains(Modifier::BOLD) {
-            added.insert(Modifier::BOLD);
-        }
-        if to.contains(Modifier::DIM) {
-            added.insert(Modifier::DIM);
-        }
-    }
-    if removed.contains(Modifier::ITALIC) {
-        push_code(buf, b"23", first);
-    }
-    if removed.contains(Modifier::UNDERLINED) {
-        push_code(buf, b"24", first);
-    }
-    if removed.intersects(Modifier::SLOW_BLINK | Modifier::RAPID_BLINK) {
-        push_code(buf, b"25", first);
-        if to.contains(Modifier::SLOW_BLINK) {
-            added.insert(Modifier::SLOW_BLINK);
-        }
-        if to.contains(Modifier::RAPID_BLINK) {
-            added.insert(Modifier::RAPID_BLINK);
-        }
-    }
-    if removed.contains(Modifier::REVERSED) {
-        push_code(buf, b"27", first);
-    }
-    if removed.contains(Modifier::HIDDEN) {
-        push_code(buf, b"28", first);
-    }
-    if removed.contains(Modifier::CROSSED_OUT) {
-        push_code(buf, b"29", first);
+        push_u16(buf, x.saturating_add(1));
+        buf.push(b'H');
     }
 
-    if added.contains(Modifier::BOLD) {
-        push_code(buf, b"1", first);
-    }
-    if added.contains(Modifier::DIM) {
-        push_code(buf, b"2", first);
-    }
-    if added.contains(Modifier::ITALIC) {
-        push_code(buf, b"3", first);
-    }
-    if added.contains(Modifier::UNDERLINED) {
-        push_code(buf, b"4", first);
-    }
-    if added.contains(Modifier::SLOW_BLINK) {
-        push_code(buf, b"5", first);
-    }
-    if added.contains(Modifier::RAPID_BLINK) {
-        push_code(buf, b"6", first);
-    }
-    if added.contains(Modifier::REVERSED) {
-        push_code(buf, b"7", first);
-    }
-    if added.contains(Modifier::HIDDEN) {
-        push_code(buf, b"8", first);
-    }
-    if added.contains(Modifier::CROSSED_OUT) {
-        push_code(buf, b"9", first);
-    }
-}
-
-fn push_fg_color(buf: &mut Vec<u8>, color: Color, first: &mut bool) {
-    match color {
-        Color::Reset => push_code(buf, b"39", first),
-        Color::Black => push_code(buf, b"30", first),
-        Color::Red => push_code(buf, b"31", first),
-        Color::Green => push_code(buf, b"32", first),
-        Color::Yellow => push_code(buf, b"33", first),
-        Color::Blue => push_code(buf, b"34", first),
-        Color::Magenta => push_code(buf, b"35", first),
-        Color::Cyan => push_code(buf, b"36", first),
-        Color::Gray => push_code(buf, b"37", first),
-        Color::DarkGray => push_code(buf, b"90", first),
-        Color::LightRed => push_code(buf, b"91", first),
-        Color::LightGreen => push_code(buf, b"92", first),
-        Color::LightYellow => push_code(buf, b"93", first),
-        Color::LightBlue => push_code(buf, b"94", first),
-        Color::LightMagenta => push_code(buf, b"95", first),
-        Color::LightCyan => push_code(buf, b"96", first),
-        Color::White => push_code(buf, b"97", first),
-        Color::Indexed(n) => {
-            push_sep(buf, first);
-            buf.extend_from_slice(b"38;5;");
-            push_u8(buf, n);
-        }
-        Color::Rgb(r, g, b) => {
-            push_sep(buf, first);
-            buf.extend_from_slice(b"38;2;");
-            push_u8(buf, r);
+    #[inline]
+    fn push_sep(buf: &mut Vec<u8>, first: &mut bool) {
+        if *first {
+            *first = false;
+        } else {
             buf.push(b';');
-            push_u8(buf, g);
-            buf.push(b';');
-            push_u8(buf, b);
         }
     }
-}
 
-fn push_bg_color(buf: &mut Vec<u8>, color: Color, first: &mut bool) {
-    match color {
-        Color::Reset => push_code(buf, b"49", first),
-        Color::Black => push_code(buf, b"40", first),
-        Color::Red => push_code(buf, b"41", first),
-        Color::Green => push_code(buf, b"42", first),
-        Color::Yellow => push_code(buf, b"43", first),
-        Color::Blue => push_code(buf, b"44", first),
-        Color::Magenta => push_code(buf, b"45", first),
-        Color::Cyan => push_code(buf, b"46", first),
-        Color::Gray => push_code(buf, b"47", first),
-        Color::DarkGray => push_code(buf, b"100", first),
-        Color::LightRed => push_code(buf, b"101", first),
-        Color::LightGreen => push_code(buf, b"102", first),
-        Color::LightYellow => push_code(buf, b"103", first),
-        Color::LightBlue => push_code(buf, b"104", first),
-        Color::LightMagenta => push_code(buf, b"105", first),
-        Color::LightCyan => push_code(buf, b"106", first),
-        Color::White => push_code(buf, b"107", first),
-        Color::Indexed(n) => {
-            push_sep(buf, first);
-            buf.extend_from_slice(b"48;5;");
-            push_u8(buf, n);
+    #[inline]
+    fn push_code(buf: &mut Vec<u8>, code: &[u8], first: &mut bool) {
+        push_sep(buf, first);
+        buf.extend_from_slice(code);
+    }
+
+    pub(super) fn push_modifier_diff(
+        buf: &mut Vec<u8>,
+        from: Modifier,
+        to: Modifier,
+        first: &mut bool,
+    ) {
+        let removed = from - to;
+        let mut added = to - from;
+
+        // SGR 22 disables both BOLD and DIM simultaneously, so if one is removed
+        // while the other remains active in `to`, re-emit the surviving attribute.
+        if removed.intersects(Modifier::BOLD | Modifier::DIM) {
+            push_code(buf, b"22", first);
+            if to.contains(Modifier::BOLD) {
+                added.insert(Modifier::BOLD);
+            }
+            if to.contains(Modifier::DIM) {
+                added.insert(Modifier::DIM);
+            }
         }
-        Color::Rgb(r, g, b) => {
-            push_sep(buf, first);
-            buf.extend_from_slice(b"48;2;");
-            push_u8(buf, r);
-            buf.push(b';');
-            push_u8(buf, g);
-            buf.push(b';');
-            push_u8(buf, b);
+        if removed.contains(Modifier::ITALIC) {
+            push_code(buf, b"23", first);
+        }
+        if removed.contains(Modifier::UNDERLINED) {
+            push_code(buf, b"24", first);
+        }
+        if removed.intersects(Modifier::SLOW_BLINK | Modifier::RAPID_BLINK) {
+            push_code(buf, b"25", first);
+            if to.contains(Modifier::SLOW_BLINK) {
+                added.insert(Modifier::SLOW_BLINK);
+            }
+            if to.contains(Modifier::RAPID_BLINK) {
+                added.insert(Modifier::RAPID_BLINK);
+            }
+        }
+        if removed.contains(Modifier::REVERSED) {
+            push_code(buf, b"27", first);
+        }
+        if removed.contains(Modifier::HIDDEN) {
+            push_code(buf, b"28", first);
+        }
+        if removed.contains(Modifier::CROSSED_OUT) {
+            push_code(buf, b"29", first);
+        }
+
+        if added.contains(Modifier::BOLD) {
+            push_code(buf, b"1", first);
+        }
+        if added.contains(Modifier::DIM) {
+            push_code(buf, b"2", first);
+        }
+        if added.contains(Modifier::ITALIC) {
+            push_code(buf, b"3", first);
+        }
+        if added.contains(Modifier::UNDERLINED) {
+            push_code(buf, b"4", first);
+        }
+        if added.contains(Modifier::SLOW_BLINK) {
+            push_code(buf, b"5", first);
+        }
+        if added.contains(Modifier::RAPID_BLINK) {
+            push_code(buf, b"6", first);
+        }
+        if added.contains(Modifier::REVERSED) {
+            push_code(buf, b"7", first);
+        }
+        if added.contains(Modifier::HIDDEN) {
+            push_code(buf, b"8", first);
+        }
+        if added.contains(Modifier::CROSSED_OUT) {
+            push_code(buf, b"9", first);
+        }
+    }
+
+    pub(super) fn push_fg_color(buf: &mut Vec<u8>, color: Color, first: &mut bool) {
+        match color {
+            Color::Reset => push_code(buf, b"39", first),
+            Color::Black => push_code(buf, b"30", first),
+            Color::Red => push_code(buf, b"31", first),
+            Color::Green => push_code(buf, b"32", first),
+            Color::Yellow => push_code(buf, b"33", first),
+            Color::Blue => push_code(buf, b"34", first),
+            Color::Magenta => push_code(buf, b"35", first),
+            Color::Cyan => push_code(buf, b"36", first),
+            Color::Gray => push_code(buf, b"37", first),
+            Color::DarkGray => push_code(buf, b"90", first),
+            Color::LightRed => push_code(buf, b"91", first),
+            Color::LightGreen => push_code(buf, b"92", first),
+            Color::LightYellow => push_code(buf, b"93", first),
+            Color::LightBlue => push_code(buf, b"94", first),
+            Color::LightMagenta => push_code(buf, b"95", first),
+            Color::LightCyan => push_code(buf, b"96", first),
+            Color::White => push_code(buf, b"97", first),
+            Color::Indexed(n) => {
+                push_sep(buf, first);
+                buf.extend_from_slice(b"38;5;");
+                push_u8(buf, n);
+            }
+            Color::Rgb(r, g, b) => {
+                push_sep(buf, first);
+                buf.extend_from_slice(b"38;2;");
+                push_u8(buf, r);
+                buf.push(b';');
+                push_u8(buf, g);
+                buf.push(b';');
+                push_u8(buf, b);
+            }
+        }
+    }
+
+    pub(super) fn push_bg_color(buf: &mut Vec<u8>, color: Color, first: &mut bool) {
+        match color {
+            Color::Reset => push_code(buf, b"49", first),
+            Color::Black => push_code(buf, b"40", first),
+            Color::Red => push_code(buf, b"41", first),
+            Color::Green => push_code(buf, b"42", first),
+            Color::Yellow => push_code(buf, b"43", first),
+            Color::Blue => push_code(buf, b"44", first),
+            Color::Magenta => push_code(buf, b"45", first),
+            Color::Cyan => push_code(buf, b"46", first),
+            Color::Gray => push_code(buf, b"47", first),
+            Color::DarkGray => push_code(buf, b"100", first),
+            Color::LightRed => push_code(buf, b"101", first),
+            Color::LightGreen => push_code(buf, b"102", first),
+            Color::LightYellow => push_code(buf, b"103", first),
+            Color::LightBlue => push_code(buf, b"104", first),
+            Color::LightMagenta => push_code(buf, b"105", first),
+            Color::LightCyan => push_code(buf, b"106", first),
+            Color::White => push_code(buf, b"107", first),
+            Color::Indexed(n) => {
+                push_sep(buf, first);
+                buf.extend_from_slice(b"48;5;");
+                push_u8(buf, n);
+            }
+            Color::Rgb(r, g, b) => {
+                push_sep(buf, first);
+                buf.extend_from_slice(b"48;2;");
+                push_u8(buf, r);
+                buf.push(b';');
+                push_u8(buf, g);
+                buf.push(b';');
+                push_u8(buf, b);
+            }
         }
     }
 }
@@ -483,6 +520,11 @@ impl TestBackend {
 
     /// Asserts that the rendered buffer matches `expected` in area, symbols,
     /// colors, modifiers, and skip flags.
+    ///
+    /// # Panics
+    ///
+    /// Panics with a formatted diff if the rendered buffer does not match
+    /// `expected`.
     pub fn assert_buffer(&self, expected: &Buffer) {
         if self.buffer == *expected {
             return;
@@ -498,6 +540,11 @@ impl TestBackend {
 
     /// Asserts that the rendered text lines match `expected` (comparing cell
     /// symbols and wide-character layout while ignoring styles).
+    ///
+    /// # Panics
+    ///
+    /// Panics with a formatted diff if the rendered buffer dimensions or cell
+    /// text do not match `expected`.
     pub fn assert_buffer_lines(&self, expected: &[&str]) {
         let expected_buf = Buffer::with_lines(expected);
         let actual_area = self.buffer.area();
@@ -575,6 +622,15 @@ impl Backend for TestBackend {
                     trail.modifier = cell.modifier;
                     trail.skip = true;
                 }
+            }
+
+            // If writing this glyph stops right before an orphaned trailing
+            // `skip` cell of a previously drawn wide character, clear it.
+            let after_x = x.saturating_add(w);
+            if after_x > x && after_x < area.right() && self.buffer.get(after_x, y).skip {
+                let next = self.buffer.get_mut(after_x, y);
+                next.set_symbol(" ");
+                next.skip = false;
             }
         }
         Ok(())

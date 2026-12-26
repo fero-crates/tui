@@ -1,0 +1,217 @@
+//! Interactive terminal dashboard showcasing `Layout`, `Block`, `Paragraph`,
+//! `List`, and `Scrollbar`.
+//!
+//! Run interactively in a terminal (requires the default `term` feature):
+//! ```sh
+//! fero run --example dashboard
+//! ```
+//!
+//! Render a deterministic headless snapshot to stdout:
+//! ```sh
+//! fero run --example dashboard -- --snapshot
+//! ```
+
+use std::io;
+
+use tui::prelude::*;
+
+struct DashboardState {
+    tasks: Vec<(&'static str, &'static str)>,
+    list_state: ListState,
+    selected: usize,
+}
+
+impl DashboardState {
+    fn new() -> DashboardState {
+        let tasks = vec![
+            (
+                "Layout Engine",
+                "Splits terminal regions into nested horizontal and vertical panes using Length, Min, Max, Percentage, Ratio, and Fill constraints.",
+            ),
+            (
+                "Unicode Cell Grid",
+                "Tracks grapheme clusters and double-width CJK/Emoji glyphs in Buffer, automatically clearing broken halves on partial overwrites.",
+            ),
+            (
+                "Minimal ANSI Diff",
+                "Buffer::diff emits only changed cells, while TermBackend skips redundant cursor moves and wraps frames in synchronized output.",
+            ),
+            (
+                "Stateful Widgets",
+                "List + ListState and Scrollbar + ScrollbarState persist scroll offsets and selections cleanly across frames.",
+            ),
+            (
+                "Snapshot Testing",
+                "TestBackend renders into an in-memory Buffer for deterministic assert_buffer_lines verification.",
+            ),
+        ];
+        DashboardState {
+            tasks,
+            list_state: ListState::new().with_selected(Some(0)),
+            selected: 0,
+        }
+    }
+
+    #[cfg(feature = "term")]
+    fn next(&mut self) {
+        if !self.tasks.is_empty() {
+            self.selected = (self.selected + 1) % self.tasks.len();
+            self.list_state.select(Some(self.selected));
+        }
+    }
+
+    #[cfg(feature = "term")]
+    fn prev(&mut self) {
+        if !self.tasks.is_empty() {
+            self.selected = if self.selected == 0 {
+                self.tasks.len() - 1
+            } else {
+                self.selected - 1
+            };
+            self.list_state.select(Some(self.selected));
+        }
+    }
+}
+
+fn render_dashboard(frame: &mut Frame<'_>, state: &mut DashboardState) {
+    let rows = Layout::vertical(&[
+        Constraint::Length(3),
+        Constraint::Fill(1),
+        Constraint::Length(3),
+    ])
+    .split(frame.area());
+
+    let header = Paragraph::new("Fero TUI Dashboard")
+        .alignment(Alignment::Center)
+        .style(Style::new().fg(Color::Cyan).bold())
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title("tui"),
+        );
+    frame.render_widget(header, rows[0]);
+
+    let cols =
+        Layout::horizontal(&[Constraint::Percentage(42), Constraint::Fill(1)]).split(rows[1]);
+
+    let titles: Vec<&str> = state.tasks.iter().map(|&(title, _)| title).collect();
+    let list = List::new(titles)
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title("Topics"),
+        )
+        .highlight_symbol("> ")
+        .highlight_style(Style::new().fg(Color::Yellow).bold());
+    frame.render_stateful_widget(list, cols[0], &mut state.list_state);
+
+    let inner_list = cols[0].inner(Margin::new(1, 1));
+    let mut sb_state = ScrollbarState::new(state.tasks.len())
+        .position(state.selected)
+        .viewport_content_length(inner_list.height as usize);
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .thumb_style(Style::new().fg(Color::Cyan)),
+        inner_list,
+        &mut sb_state,
+    );
+
+    let (title, desc) = state.tasks[state.selected];
+    let details = Paragraph::new(format!("{}\n\n{}", title, desc))
+        .wrap(Wrap { trim: true })
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title("Details"),
+        );
+    frame.render_widget(details, cols[1]);
+
+    let footer = Paragraph::new("Up/Down or j/k: navigate  |  q / Esc: quit")
+        .alignment(Alignment::Center)
+        .style(Style::new().fg(Color::Gray))
+        .block(Block::bordered());
+    frame.render_widget(footer, rows[2]);
+}
+
+fn run_snapshot() -> io::Result<()> {
+    let mut state = DashboardState::new();
+    let mut terminal = Terminal::new(TestBackend::new(68, 15))?;
+    terminal.draw(|frame| render_dashboard(frame, &mut state))?;
+    for line in terminal.backend().buffer().lines() {
+        println!("{}", line);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "term")]
+mod interactive {
+    use std::{
+        io::{self, Write},
+        time::Duration,
+    };
+
+    use term::{Event, KeyCode, RawModeGuard, control, event};
+    use tui::{Terminal, backend::TermBackend};
+
+    use super::{DashboardState, render_dashboard};
+
+    struct ScreenGuard;
+
+    impl Drop for ScreenGuard {
+        fn drop(&mut self) {
+            let mut out = io::stdout();
+            let _ = out.write_all(control::SHOW_CURSOR.as_bytes());
+            let _ = out.write_all(control::ALT_SCREEN_LEAVE.as_bytes());
+            let _ = out.flush();
+        }
+    }
+
+    pub(super) fn run() -> io::Result<()> {
+        let _raw = RawModeGuard::enter()?;
+        {
+            let mut out = io::stdout();
+            out.write_all(control::ALT_SCREEN_ENTER.as_bytes())?;
+            out.flush()?;
+        }
+        let _screen = ScreenGuard;
+
+        let mut state = DashboardState::new();
+        let mut terminal = Terminal::new(TermBackend::new(io::stdout()))?;
+        terminal.clear()?;
+
+        loop {
+            terminal.draw(|frame| render_dashboard(frame, &mut state))?;
+
+            if event::poll(Duration::from_millis(100))? {
+                if let Event::Key(key) = event::read()? {
+                    match key.code {
+                        KeyCode::Char('q') | KeyCode::Esc => break,
+                        KeyCode::Down | KeyCode::Char('j') => state.next(),
+                        KeyCode::Up | KeyCode::Char('k') => state.prev(),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "term")]
+fn run_interactive() -> io::Result<()> {
+    interactive::run()
+}
+
+#[cfg(not(feature = "term"))]
+fn run_interactive() -> io::Result<()> {
+    run_snapshot()
+}
+
+fn main() -> io::Result<()> {
+    let snapshot = std::env::args().any(|arg| arg == "--snapshot");
+    if snapshot {
+        run_snapshot()
+    } else {
+        run_interactive()
+    }
+}

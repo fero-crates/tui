@@ -3,9 +3,10 @@
 //!
 //! `tui` separates layout and widget rendering into a frontend-agnostic
 //! [`buffer::Buffer`] cell grid so terminal frontends
-//! ([`backend::TermBackend`]), deterministic snapshot test harnesses
-//! ([`backend::TestBackend`]), and GPU/window frontends can share the exact
-//! same rendering pipeline and assertions.
+//! (`backend::TermBackend`, enabled by the default `term` feature),
+//! deterministic snapshot test harnesses ([`backend::TestBackend`]), and
+//! GPU/window frontends can share the exact same rendering pipeline and
+//! assertions.
 //!
 //! # Architecture
 //!
@@ -15,8 +16,8 @@
 //! - [`text`]: Unicode-width-aware [`text::Span`], [`text::Line`], and [`text::Text`].
 //! - [`buffer`]: Grapheme- and wide-character-aware [`buffer::Cell`] grid ([`buffer::Buffer`]) with
 //!   minimal frame [`buffer::Buffer::diff`].
-//! - [`backend`]: [`backend::Backend`] trait, minimal-ANSI [`backend::TermBackend`] with
-//!   synchronized output framing, and in-memory [`backend::TestBackend`].
+//! - [`backend`]: [`backend::Backend`] trait, minimal-ANSI `backend::TermBackend` with synchronized
+//!   output framing, and in-memory [`backend::TestBackend`].
 //! - [`Terminal`] & [`Frame`]: Double-buffered terminal driver and per-frame rendering view.
 //! - [`widgets`]: [`widgets::Widget`] and [`widgets::StatefulWidget`] traits plus
 //!   [`widgets::Block`], [`widgets::Paragraph`], [`widgets::List`], [`widgets::Scrollbar`], and
@@ -24,7 +25,7 @@
 //!
 //! # Quick Start
 //!
-//! ```
+//! ```fero
 //! use tui::{
 //!     Terminal,
 //!     backend::TestBackend,
@@ -56,6 +57,15 @@
 //!     "                ",
 //! ]);
 //! ```
+//!
+//! For real ANSI terminal rendering, pair [`Terminal`] with `backend::TermBackend`
+//! (see `examples/dashboard.fr`).
+//!
+//! # Feature Flags
+//!
+//! - `term` (default): Enables `backend::TermBackend` powered by the `term` crate. Disable with
+//!   `default-features = false` for headless, GPU, or `js-wasm32` frontends that only need
+//!   [`buffer::Buffer`], [`layout::Layout`], and [`widgets`].
 
 #![deny(missing_docs)]
 
@@ -71,9 +81,11 @@ pub use terminal::{Frame, Terminal};
 
 /// Commonly used types re-exported for convenient glob imports.
 pub mod prelude {
+    #[cfg(feature = "term")]
+    pub use crate::backend::TermBackend;
     pub use crate::{
         Frame, Terminal,
-        backend::{Backend, TermBackend, TestBackend},
+        backend::{Backend, TestBackend},
         buffer::{Buffer, Cell},
         layout::{Alignment, Constraint, Direction, Layout, Margin, Rect},
         style::{Color, Modifier, Style},

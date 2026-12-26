@@ -244,6 +244,7 @@ fn buffer_merge_and_resize() {
 // TermBackend minimal ANSI emission tests
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "term")]
 #[test]
 fn term_backend_minimal_ansi_and_sync_update() {
     let area = Rect::new(0, 0, 12, 2);
@@ -284,6 +285,7 @@ fn term_backend_minimal_ansi_and_sync_update() {
     assert!(out.contains(term::control::RESET));
 }
 
+#[cfg(feature = "term")]
 #[test]
 fn term_backend_bold_dim_sgr22_preservation() {
     let area = Rect::new(0, 0, 4, 1);
@@ -628,6 +630,7 @@ fn widget_scrollbar_horizontal_and_block_partial_borders() {
         .assert_buffer_lines(&["──────", "      ", "──────"]);
 }
 
+#[cfg(feature = "term")]
 #[test]
 fn term_backend_indexed_colors_modifiers_and_controls() {
     let area = Rect::new(0, 0, 4, 1);
@@ -667,4 +670,112 @@ fn term_backend_indexed_colors_modifiers_and_controls() {
     assert!(out.contains("48;5;236"));
     assert!(out.contains("3;4;7;9"));
     assert!(out.contains("\x1b[1;3H"));
+}
+
+#[test]
+fn widget_block_over_cjk_clears_straddling_wide_halves() {
+    let mut term = Terminal::new(TestBackend::new(8, 3)).unwrap();
+    term.draw(|f| {
+        for y in 0..3 {
+            f.buffer_mut()
+                .set_string(0, y, "你好世界", Style::default());
+        }
+        // Left border at x=1 overwrites trailing half of '你' (0,1);
+        // Right border at x=6 overwrites leading half of '界' (6,7).
+        f.render_widget(Block::bordered(), Rect::new(1, 0, 6, 3));
+    })
+    .unwrap();
+
+    term.backend()
+        .assert_buffer_lines(&[" ┌────┐ ", " │好世│ ", " └────┘ "]);
+    let buf = term.backend().buffer();
+    assert!(!buf.get(0, 0).skip);
+    assert!(!buf.get(7, 0).skip);
+    assert!(!buf.get(0, 1).skip);
+    assert!(!buf.get(7, 1).skip);
+}
+
+#[test]
+fn widget_scrollbar_over_cjk_and_orientation_change() {
+    // Switching orientation via `.orientation(...)` updates default glyphs.
+    let mut hterm = Terminal::new(TestBackend::new(8, 2)).unwrap();
+    let mut hstate = ScrollbarState::new(10)
+        .position(5)
+        .viewport_content_length(2);
+    hterm
+        .draw(|f| {
+            let sb = Scrollbar::default().orientation(ScrollbarOrientation::HorizontalBottom);
+            f.render_stateful_widget(sb, f.area(), &mut hstate);
+        })
+        .unwrap();
+    hterm
+        .backend()
+        .assert_buffer_lines(&["        ", "◄───█──►"]);
+
+    // Explicit custom track symbol is preserved across `.orientation(...)`.
+    let mut cterm = Terminal::new(TestBackend::new(6, 1)).unwrap();
+    let mut cstate = ScrollbarState::new(10)
+        .position(0)
+        .viewport_content_length(2);
+    cterm
+        .draw(|f| {
+            let sb = Scrollbar::default()
+                .track_symbol(Some("="))
+                .orientation(ScrollbarOrientation::HorizontalTop);
+            f.render_stateful_widget(sb, f.area(), &mut cstate);
+        })
+        .unwrap();
+    cterm.backend().assert_buffer_lines(&["◄█===►"]);
+
+    // Vertical scrollbar overlapping trailing half (x=5) and leading half (x=4)
+    // of CJK glyphs cleanly clears broken halves.
+    let mut vterm = Terminal::new(TestBackend::new(8, 3)).unwrap();
+    let mut vstate = ScrollbarState::new(6)
+        .position(0)
+        .viewport_content_length(2);
+    vterm
+        .draw(|f| {
+            for y in 0..3 {
+                f.buffer_mut()
+                    .set_string(0, y, "你好世界", Style::default());
+            }
+            // Right edge of Rect(0, 0, 6, 3) is x=5 (trailing half of '世' at 4,5).
+            f.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight),
+                Rect::new(0, 0, 6, 3),
+                &mut vstate,
+            );
+        })
+        .unwrap();
+    vterm
+        .backend()
+        .assert_buffer_lines(&["你好 ▲界", "你好 █界", "你好 ▼界"]);
+}
+
+#[test]
+fn test_backend_draw_clears_orphaned_wide_skip_cell() {
+    let mut backend = TestBackend::new(6, 1);
+    let wide = Cell::new("中");
+    let narrow = Cell::new("a");
+    let wide_shift = Cell::new("日");
+
+    // Draw wide '中' at x=0 (occupies cols 0 and 1).
+    backend.draw(&[(0, 0, &wide)]).unwrap();
+    assert_eq!(backend.buffer().get(0, 0).symbol(), "中");
+    assert!(backend.buffer().get(1, 0).skip);
+
+    // Overwrite leading half at x=0 with narrow 'a': trailing skip at x=1 must clear.
+    backend.draw(&[(0, 0, &narrow)]).unwrap();
+    assert_eq!(backend.buffer().get(0, 0).symbol(), "a");
+    assert_eq!(backend.buffer().get(1, 0).symbol(), " ");
+    assert!(!backend.buffer().get(1, 0).skip);
+
+    // Draw wide '中' at x=1 (cols 1,2), then draw wide '日' at x=0 (cols 0,1):
+    // orphaned skip at x=2 must clear.
+    backend.draw(&[(1, 0, &wide)]).unwrap();
+    backend.draw(&[(0, 0, &wide_shift)]).unwrap();
+    assert_eq!(backend.buffer().get(0, 0).symbol(), "日");
+    assert!(backend.buffer().get(1, 0).skip);
+    assert_eq!(backend.buffer().get(2, 0).symbol(), " ");
+    assert!(!backend.buffer().get(2, 0).skip);
 }
