@@ -1,7 +1,7 @@
 //! Bordered container widget [`Block`] with configurable [`Borders`],
 //! [`BorderType`], and title alignment.
 
-use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
+use bitflags::bitflags;
 
 use crate::{
     buffer::Buffer,
@@ -11,80 +11,22 @@ use crate::{
     widgets::Widget,
 };
 
-/// Bitflags controlling which edges of a [`Block`] are drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Borders(u8);
-
-impl Borders {
-    /// No borders.
-    pub const NONE: Borders = Borders(0);
-    /// Top horizontal border.
-    pub const TOP: Borders = Borders(1 << 0);
-    /// Right vertical border.
-    pub const RIGHT: Borders = Borders(1 << 1);
-    /// Bottom horizontal border.
-    pub const BOTTOM: Borders = Borders(1 << 2);
-    /// Left vertical border.
-    pub const LEFT: Borders = Borders(1 << 3);
-    /// All four borders (`TOP | RIGHT | BOTTOM | LEFT`).
-    pub const ALL: Borders = Borders(0x0F);
-
-    /// Returns the raw bitmask.
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
-
-    /// Returns `true` if no border flags are set.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// Returns `true` if all border flags in `other` are set in `self`.
-    pub const fn contains(self, other: Borders) -> bool {
-        (self.0 & other.0) == other.0
-    }
-
-    /// Returns `true` if any border flag in `other` is set in `self`.
-    pub const fn intersects(self, other: Borders) -> bool {
-        (self.0 & other.0) != 0
-    }
-
-    /// Returns the union of `self` and `other`.
-    pub const fn union(self, other: Borders) -> Borders {
-        Borders(self.0 | other.0)
-    }
-
-    /// Returns the intersection of `self` and `other`.
-    pub const fn intersection(self, other: Borders) -> Borders {
-        Borders(self.0 & other.0)
-    }
-}
-
-impl BitOr for Borders {
-    type Output = Borders;
-
-    fn bitor(self, rhs: Borders) -> Borders {
-        Borders(self.0 | rhs.0)
-    }
-}
-
-impl BitOrAssign for Borders {
-    fn bitor_assign(&mut self, rhs: Borders) {
-        self.0 |= rhs.0;
-    }
-}
-
-impl BitAnd for Borders {
-    type Output = Borders;
-
-    fn bitand(self, rhs: Borders) -> Borders {
-        Borders(self.0 & rhs.0)
-    }
-}
-
-impl BitAndAssign for Borders {
-    fn bitand_assign(&mut self, rhs: Borders) {
-        self.0 &= rhs.0;
+bitflags! {
+    /// Bitflags controlling which edges of a [`Block`] are drawn.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct Borders: u8 {
+        /// No borders.
+        const NONE = 0;
+        /// Top horizontal border.
+        const TOP = 1 << 0;
+        /// Right vertical border.
+        const RIGHT = 1 << 1;
+        /// Bottom horizontal border.
+        const BOTTOM = 1 << 2;
+        /// Left vertical border.
+        const LEFT = 1 << 3;
+        /// All four borders (`TOP | RIGHT | BOTTOM | LEFT`).
+        const ALL = 0x0F;
     }
 }
 
